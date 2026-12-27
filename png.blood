@@ -1,0 +1,41 @@
+namespace ray
+
+fn chunk(mut out: std.bytes.Bytes,tag: str,data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let start = out.len()
+    out.push_str(tag)
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out.view_range(start,out.len()))
+    out.push_u32_be(crc)
+}
+
+// RGB8, filter 0. Each scanline fits a single stored DEFLATE block.
+fn png(cam: Camera,rows: Vec<Vec<u8>>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(0x89504e47)
+    out.push_u32_be(0x0d0a1a0a)
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(cam.width.to_u32())
+    header.push_u32_be(cam.height.to_u32())
+    header.push_bytes([8,2,0,0,0])
+    chunk(mut out,"IHDR",header)
+    let z = std.bytes.Bytes.new()
+    z.push_u16_be(0x7801)
+    let a: u32 = 1
+    let b: u32 = 0
+    for i in 0..rows.len() {
+        let n = rows[i].len().to_u16()
+        z.push_byte(if i+1==rows.len() { 1 } else { 0 })
+        z.push_u16_le(n)
+        z.push_u16_le(65535-n)
+        z.push_bytes(rows[i])
+        for x in rows[i] {
+            a = (a+x.to_u32())%65521
+            b = (b+a)%65521
+        }
+    }
+    z.push_u32_be((b<<16)|a)
+    chunk(mut out,"IDAT",z)
+    chunk(mut out,"IEND",b"")
+    out
+}
