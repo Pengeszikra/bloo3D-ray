@@ -9,6 +9,7 @@
 #include <SDL2/SDL_opengl.h>
 #endif
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -20,7 +21,7 @@ static float focus[3], editor_distance;
 static GLuint model, backdrop, shadow, rain, toolbar, proof, image;
 static SDL_Window *window;
 static SDL_GLContext context;
-static int opaque_count, count, width, height, hover, dragging, vsync;
+static int opaque_count, count, width, height, hover, dragging, vsync, hosted;
 static float radius, half_y, ground, cell;
 static double dx,dy;
 static const char *tools[]={"Drag to orbit   Scroll to zoom   P to ray trace",
@@ -100,14 +101,21 @@ int32_t br_open(const uint8_t *bytes,size_t n,uint64_t opaque,int32_t hidden){
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS,SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,24);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);
+    if(hosted){
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS,1);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES,4);
+    }
+    int wide=1280,high=720;
+    const char *size=getenv("BLOO3D_SIZE"); // (measurements: "1440x900")
+    if(size&&(sscanf(size,"%dx%d",&wide,&high)!=2||wide<460||high<320||wide>8192||high>8192)){wide=1280;high=720;}
     Uint32 flags=SDL_WINDOW_OPENGL|SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI;
     window=SDL_CreateWindow("Bloo3D-Ray Studio",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
-                            1280,720,flags|(hidden?SDL_WINDOW_HIDDEN:SDL_WINDOW_SHOWN));
+                            wide,high,flags|(hidden?SDL_WINDOW_HIDDEN:SDL_WINDOW_SHOWN));
     if(!window)goto error;
     SDL_SetWindowMinimumSize(window,460,320);
     context=SDL_GL_CreateContext(window);
     if(!context)goto error;
-    vsync=SDL_GL_SetSwapInterval(1)==0;
+    vsync=SDL_GL_SetSwapInterval(getenv("BLOO3D_TIMING")?0:1)==0;
     fprintf(stderr,"Bloo3D-Ray Studio | %s | %s | %d triangles\n",
             glGetString(GL_RENDERER),glGetString(GL_VERSION),count/3);
     model=program(model_vs,model_fs);

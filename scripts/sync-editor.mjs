@@ -1,0 +1,175 @@
+// Pins the Spider-Paint editor into editor/spider: the page's own module, its engine and markup, run
+// headless by editor/native.mjs. The source checkout is only read. Every patch must match exactly
+// once, so a change upstream stops the sync instead of silently changing the native program.
+//   node scripts/sync-editor.mjs [path to Spider-Paint]
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { dirname, join, relative, resolve } from 'node:path'
+
+const from = resolve(process.argv[2] ?? '../Spider-Paint')
+const to = resolve('editor/spider')
+if (!existsSync(join(from, 'index.html'))) throw Error(`No Spider-Paint checkout at ${from}`)
+const read = (file) => readFileSync(join(from, file), 'utf8')
+const once = (text, find, put) => {
+  const parts = text.split(find)
+  if (parts.length !== 2) throw Error(`Patch matches ${parts.length - 1} times: ${find.slice(0, 90)}`)
+  return parts.join(put)
+}
+
+const html = read('index.html')
+const open = '<script type="module">'
+const start = html.indexOf(open) + open.length
+const end = html.indexOf('</script>', start)
+let app = html.slice(start, end)
+let page = html.slice(0, start) + html.slice(end)
+
+// What this program leaves out: characters, star maps, vehicles, VR, VV, the blade, words on faces,
+// screens and shaders. A file that holds them still opens, and what the page knows is saved again.
+const off = (name, args) => (app = once(app, `const ${name} = (${args}) => {\n`, `const ${name} = (${args}) => {\n      return;\n`))
+app = once(app, 'createGpu, createGl,', '')
+app = once(app, 'const toggleMode = () => {', 'const toggleMode = () => {\n      return;')
+off('openCharacters', '')
+off('enterPose', '')
+off('ggHumanHere', '')
+off('bladeOn', '')
+off('startText', '')
+off('askText', 'job')
+off('vvSet', 'on')
+app = once(app, 'const setVehicle = (v) => {', 'let keptVehicle = null;\n    const setVehicle = (v) => {\n      return void (keptVehicle = v ?? null);')
+app = once(app, '...(vehicle ? { vehicle } : {}),\n        ...(protos.size', '...(keptVehicle ? { vehicle: keptVehicle } : {}),\n        ...kept,\n        ...(protos.size')
+// a drag changes one object: only its points and faces are written into the merged scene, and a mesh is asked once whether it is thick
+app = once(app, '} else scene = merge(nothing, ...sceneParts);', `} else if (!growing && before.length === sceneParts.length && scene.parts === before && before.every((m, k) => m === sceneParts[k] || (m.positions.length === sceneParts[k].positions.length && m.faces.length === sceneParts[k].faces.length))) {
+        let at = 0, face = 0;
+        const { positions, faces } = scene;
+        sceneParts.forEach((m, k) => {
+          if (m !== before[k]) {
+            for (let i = 0; i < m.positions.length; i++) positions[at + i] = m.positions[i];
+            if (m.faces !== before[k].faces) m.faces.forEach((f, i) => (faces[face + i] = { ...f, v: f.v.map((j) => j + at) }));
+          }
+          at += m.positions.length;
+          face += m.faces.length;
+        });
+        scene = { positions, faces, parts: sceneParts };
+      } else scene = { ...merge(nothing, ...sceneParts), parts: sceneParts };`)
+app = once(app, 'if (!needsThick(o.mesh, paletteMap)) return { mesh: o.mesh, src: null };', `let asked = thinCache.get(o.mesh.faces);
+      if (o.mesh.edges?.length || o.mesh.points?.length) asked = { thick: true };
+      else if (asked?.sig !== thickSig) thinCache.set(o.mesh.faces, (asked = { sig: thickSig, thick: needsThick(o.mesh, paletteMap) }));
+      if (!asked.thick) return { mesh: o.mesh, src: null };`)
+app = once(app, 'const thickCache = new WeakMap();', 'const thickCache = new WeakMap(), thinCache = new WeakMap();')
+// a demo or a tour opens as a plain scene; what marks it as one is kept for the save
+app = once(app, 'const alone = replace || !merge || !had;', "const alone = replace || !merge || !had;\n        if (alone) kept = Object.fromEntries(['demo', 'tour', 'start'].filter((k) => data?.[k] !== undefined).map((k) => [k, data[k]]));")
+app = once(app, '(data.demo === true && (replace', '(false && (replace')
+app = once(app, 'const loadScene = async (data, replace', 'let kept = {};\n    const loadScene = async (data, replace')
+app = once(app, 'const listScenes = (scenes) => void sceneList.push(...scenes.filter((x) => x?.value));', "const listScenes = (scenes) => void sceneList.push(...scenes.filter((x) => x?.value && !/^(story|game|sky):|deep-?sky/.test(x.value)));")
+app = once(app, 'const toggleXr = (...a) => (vrApi', 'const toggleXr = (...a) => true ? undefined : (vrApi')
+
+app = `const { createGpu, createGl } = globalThis.__bridge;\n` + app + `
+    // ---- the native host's door (scripts/sync-editor.mjs)
+    {
+      const gone = new Set(${JSON.stringify(
+        `demo demo-save tour-save svg gif anim gpu globe flat-earth cube vr sketch prev-sketch clear tint vv keycast cartune proc plot text characters char vehicle walk drive-starship drive-car play seek rec replay import daily`.split(' '),
+      )});
+      for (let i = FIND_CMDS.length; i--; ) if (FIND_CMDS[i].names.some((n) => gone.has(n))) FIND_CMDS.splice(i, 1);
+      for (const k of ['9', 'h', 'j']) delete KEYMAP[k];
+      materials = materials.filter((m) => !m.url && !m.procedural);
+      syncPalette();
+    }
+    globalThis.__native = {
+      get scene() { return sceneFile(nameEl.value.trim() || 'scene', { plain: true }); },
+      get name() { return nameEl.value.trim(); },
+      set name(v) { nameEl.value = v; },
+      get edges() { return ui.view.edges; },
+      get sky() { return ui.view.light ? bgColor : '#000000'; },
+      get palette() { return materials.map((m) => ({ ...m })); },
+      get mark() { return history[history.length - 1] ?? null; }, // (the last undo step: what was done since it)
+      get idle() { return !xf && !loading; },
+      get state() {
+        const t = lockedObject(), o = hitObj(), deg = (a) => +((a * 180) / Math.PI).toFixed(2);
+        return { name: nameEl.value.trim(), objects: allObjects().length, faces: scene.faces.length, editing: editing?.name ?? null, target: t ? unitPath(t) || t.name : null, origin: pin ? pin.by ?? true : null, under: o?.name ?? null, selected: pickedObjs().map((x) => x.name), material: materials[ui.paint.current]?.name, eye: eyeNow().map((v) => +v.toFixed(4)), yaw: deg(yaw), pitch: deg(pitch), note: liveEl.textContent };
+      },
+      load: (data, replace = true) => loadScene(data, replace),
+      command: (line) => globalThis.spiderCommand(line),
+      note: (text) => sceneNote(text),
+      toast: (state, text) => cmdToast(state, text),
+      redraw: () => redraw(),
+      camera: ({ eye, yaw: y = 0, pitch: p = 0 }) => (letGo(), lookFrom(eye, y, p), redraw()),
+      // objects by name, as one undo step: { remove: [names], put: [{ name, mesh, group? }], palette }
+      change: ({ remove = [], put = [], palette = [] }) => {
+        let fresh = false;
+        for (const m of palette) {
+          const i = materials.findIndex((x) => x.name === m.name);
+          if (i < 0) (materials.push({ ...m }), (fresh = true));
+          else if (JSON.stringify(materials[i]) !== JSON.stringify({ ...materials[i], ...m })) (Object.assign(materials[i], m), (fresh = true));
+        }
+        if (fresh) syncPalette();
+        if (editing) leaveEdit();
+        const names = new Set([...remove, ...put.map((o) => o.name)]);
+        asOneStep(() => {
+          const old = new Map();
+          for (const o of allObjects().slice()) if (names.has(o.name)) {
+            old.set(o.name, o);
+            erase(o);
+            history.push(() => has(o) || restore(o));
+          }
+          for (const { name, mesh, group } of put) {
+            const before = old.get(name);
+            const { inst: _i, id, ...kept } = before ?? {};
+            const o = { ...kept, id: id ?? uid(name), name, mesh };
+            if (group) o.group = group; else delete o.group;
+            restore(o);
+            history.push(() => erase(o));
+          }
+        });
+        redraw();
+      },
+    };
+`
+for (const [find, put] of [
+  ['<label class="shader"', '<label class="shader" hidden'],
+  ['<label class="plot"', '<label class="plot" hidden'],
+  ['<label class="url"', '<label class="url" hidden'],
+])
+  page = once(page, find, put)
+
+// Copy what the page's static imports (and the parts it loads later) reach.
+rmSync(to, { recursive: true, force: true })
+mkdirSync(to, { recursive: true })
+const put = (file, text) => {
+  mkdirSync(dirname(join(to, file)), { recursive: true })
+  writeFileSync(join(to, file), text)
+}
+const seen = new Set()
+function follow(file) {
+  if (seen.has(file)) return
+  seen.add(file)
+  let text = read(file)
+  if (file === 'mcp/scene.js') text = once(text, "from './characters.js'", "from './none.js'").replace("'./engine/index.js'", `'../${engine}'`)
+  // (the live scene goes through import before every step: its rods, balls and creases stay)
+  if (file === 'mcp/scene.js') text = once(text, '} else next.set(o.name, parseMesh(o.mesh?.positions, o.mesh?.faces));', '} else next.set(o.name, { ...parseMesh(o.mesh?.positions, o.mesh?.faces, undefined, { allowEmpty: true }), ...(o.mesh?.edges?.length ? { edges: structuredClone(o.mesh.edges) } : {}), ...(o.mesh?.points?.length ? { points: structuredClone(o.mesh.points) } : {}) });')
+  // (the ray looks only into the faces near it)
+  if (/^engine\/[^/]+\/pick\.js$/.test(file)) {
+    put(file, once(text, 'mesh.faces.forEach((face, i) => {', 'near(mesh, origin, dir, (face, i) => {').replace(/^/, "import { near } from '../../../near.mjs';\n"))
+  } else put(file, text)
+  for (const [, spec] of text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"](\.[^'"]+)['"]/g)) {
+    const next = relative(from, resolve(from, dirname(file), spec))
+    if (next !== 'mcp/none.js') follow(next)
+  }
+}
+const engine = `engine/${readdirSync(join(from, 'engine'))[0]}/index.js`
+for (const [, spec] of app.matchAll(/(?:^|\n)\s*import\b[^;'"]*?\bfrom\s*['"]\.\/([^'"]+)['"]/g)) follow(spec)
+for (const file of ['src/organic/worker.js', 'src/derive/worker.js', 'src/md/markdown.js', 'src/md/help.js', 'src/area/area.js', 'mcp/scene.js', 'bin/headless-dom.mjs']) follow(file)
+put('mcp/none.js', `// Characters are not part of this program.
+export const figureOf = () => null, wordsOf = () => '', figurePrototypes = () => ({}), characterWords = () => ''
+export const FIGURE_EXAMPLE = {}, FIGURE_BRIEF = '', characterWordsTool = { description: '', inputSchema: { type: 'object' } }
+`)
+put('app.mjs', app)
+put('page.html', page)
+// the help, without the chapters of what is not here
+const chapters = /\b(vv|stories|space|vr|import|writing)\.md\b/
+cpSync(join(from, 'help'), join(to, 'help'), { recursive: true, filter: (f) => !chapters.test(f) })
+put('help/index.md', read('help/index.md').split('\n').filter((l) => !chapters.test(l)).join('\n').replace(/ · \[[^\]]*\]\(sky\.html\)/, ''))
+for (const file of ['DISCLAIMER.md', 'DISCLAIMER.hu.md', 'LICENSE']) if (existsSync(join(from, file))) cpSync(join(from, file), join(to, file))
+const git = (...a) => execFileSync('git', ['-C', from, ...a], { encoding: 'utf8' }).trim()
+put('source.json', JSON.stringify({ repository: 'Pengeszikra/Spider-Paint', commit: git('rev-parse', 'HEAD'), version: JSON.parse(read('package.json')).version, dirty: git('status', '--porcelain', '--untracked-files=no') !== '' }, null, 2) + '\n')
+put('package.json', JSON.stringify({ name: 'spider-paint', version: JSON.parse(read('package.json')).version, type: 'module' }) + '\n')
+console.log(`editor/spider: ${seen.size} modules from Spider-Paint ${git('rev-parse', '--short', 'HEAD')}`)

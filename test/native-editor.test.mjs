@@ -1,0 +1,205 @@
+// The Spider-Paint editor as the native window runs it, without the window: real events in, state out.
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const home = mkdtempSync(join(tmpdir(), 'bloo3d-editor-'))
+Object.assign(process.env, { BLOO3D_HOME: home, BLOO3D_DOWNLOADS: join(home, 'Downloads'), BLOO3D_MODELS: home })
+const { Painter, marks, page: draw, outline } = await import('../editor/paint.mjs')
+const { Renderer, compile, moved } = await import('../editor/scene.mjs')
+const { near } = await import('../editor/near.mjs')
+const { Page, codeOf, handOver } = await import('../editor/page.mjs')
+const { Live } = await import('../editor/live.mjs')
+const painter = new Painter(), renderer = new Renderer(), page = new Page()
+const live = new Live({ page, renderer, shot: async () => Buffer.from('png') })
+let clock, id = 0
+
+const frame = () => {
+  page.tick()
+  painter.begin(1280, 720, 2)
+  if (renderer.last) marks(painter, renderer.last.marks, renderer.last.camera, 0, -280, '#2fb8c0')
+  draw(painter, document, { scroll: page.scroll, focus: page.field(), caret: true })
+}
+const wait = (ms = 60) => new Promise((r) => setTimeout(r, ms))
+const send = async (...events) => { for (const e of events) (page.input(Array.isArray(e[0]) ? e : [e]), await wait(20)) }
+const press = (c, scan, mods = 0) => send([[5, c.toLowerCase().charCodeAt(0), scan, mods, 0], [7, ...Buffer.from(c)]], [6, c.toLowerCase().charCodeAt(0), scan, mods, 0])
+const escape = () => send([5, 27, 41, 0, 0], [6, 27, 41, 0, 0])
+const drag = (a, b) => send([1, ...a, 0, 0], [2, ...a, 0, 1, 1], ...Array.from({ length: 8 }, (_, i) => [1, ...a.map((v, k) => Math.round(v + ((b[k] - v) * (i + 1)) / 8)), 0, 1]), [3, ...b, 0, 1, 1])
+const call = async (name, args = {}) => {
+  const { result } = await live.queue({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } })
+  const text = result.content[0].text
+  if (result.isError) throw Error(text)
+  try { return JSON.parse(text) } catch { return text }
+}
+const box = async (name) => (await call('list')).objects.find((o) => o.name === name)
+
+before(async () => {
+  await page.open(painter, renderer)
+  page.input([[1, 200, 200, 0, 0], [2, 200, 200, 0, 1, 1], [3, 200, 200, 0, 1, 1]]) // (before the first frame)
+  assert.equal(globalThis.__domErrors.length, 0, String(globalThis.__domErrors[0]?.stack))
+  clock = setInterval(frame, 8)
+  await wait()
+  await call('add_box', { name: 'box', size: [1, 1, 1], at: [0, 0.5, 0], color: '#c05030' })
+  await call('camera', { eye: [2.5, 2, 4], look_at: [0, 0.5, 0] })
+  await send([1, 640, 360, 0, 0], [1, 642, 362, 0, 0])
+})
+after(() => (clearInterval(clock), rmSync(home, { recursive: true, force: true }), setTimeout(() => process.exit(process.exitCode ?? 0), 50)))
+
+test('a model reaches the window as triangles, the HUD as hits', async () => {
+  assert.equal(page.api.state.under, 'box')
+  assert.equal(renderer.parts.reduce((n, p) => n + p.faces.length, 0), 6)
+  assert.ok(painter.hits.some(([el]) => el.getAttribute('data-key') === 'q'))
+  assert.equal(globalThis.__domErrors.length, 0, String(globalThis.__domErrors[0]?.stack))
+})
+test('the version is this program\'s own', () => {
+  const [yy, mm, n] = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version.split('.').map(Number)
+  const two = (v) => String(v).padStart(2, '0')
+  assert.equal(document.querySelector('.logoVer').textContent, `${yy}.${two(mm)}.${two(Math.floor(n / 1000))}.${String(n % 1000).padStart(3, '0')}`)
+})
+test('T targets, 0 sets the origin, Escape lets go', async () => {
+  await press('t', 23)
+  assert.equal(page.api.state.target, 'box')
+  await press('0', 39)
+  assert.equal(page.api.state.origin, 'key')
+  await press('0', 39)
+  await escape()
+  assert.equal(page.api.state.target, null)
+  assert.equal(page.api.state.origin, null)
+})
+test('Q edits the object under the cross', async () => {
+  await call('camera', { eye: [2.5, 2, 4], look_at: [0, 0.5, 0] })
+  await send([1, 640, 360, 0, 0], [1, 641, 361, 0, 0])
+  await press('q', 20)
+  assert.equal(page.api.state.editing, 'box')
+  await escape()
+  if (page.api.state.editing) await press('q', 20)
+  assert.equal(page.api.state.editing, null)
+})
+test('the free gizmo moves along its axis, U takes it back', async () => {
+  await call('camera', { eye: [2.5, 2, 4], look_at: [0, 0.5, 0] })
+  await send([1, 640, 360, 0, 0], [1, 641, 361, 0, 0])
+  await press('g', 10)
+  await press('\\', 49)
+  await wait(100)
+  const line = document.querySelectorAll('#ggGizmo .gg-x .gg-line').find((el) => el.getAttribute('d'))
+  const [[[ax, ay], [bx, by]]] = outline(line.getAttribute('d'))
+  const from = [Math.round((ax + bx) / 2), Math.round((ay + by) / 2)]
+  await drag(from, [from[0] + Math.round((bx - ax) / 2), from[1] + Math.round((by - ay) / 2)])
+  const moved = await box('box')
+  assert.ok(moved.min[0] > -0.4, `moved to ${moved.min}`)
+  assert.deepEqual([moved.min[1], moved.min[2]], [0, -0.5])
+  await escape()
+  await press('u', 24)
+  assert.deepEqual((await box('box')).min, [-0.5, 0, -0.5])
+})
+test('modelling steps are undo steps, and errors change nothing', async () => {
+  await call('material', { name: 'gilt', color: '#e0a030', metal: 1, rough: 0.2 })
+  await call('recolor', { name: 'box', mat: 'gilt' })
+  assert.equal(page.api.scene.palette.find((m) => m.name === 'gilt').metal, 1)
+  await call('add_box', { name: 'two', size: [1, 1, 1], at: [2, 0, 0] })
+  assert.equal(page.api.state.objects, 2)
+  await assert.rejects(call('boolean', { a: 'box', b: 'nothing' }), /nothing/)
+  await press('u', 24)
+  assert.equal(page.api.state.objects, 1)
+})
+test('curved faces, organic edges and walls are shown as made', async () => {
+  const drawn = () => renderer.parts.reduce((n, p) => n + p.faces.length, 0)
+  const grown = async (what) => { for (let i = 0; i < 100 && drawn() <= 100; i++) await wait(); assert.ok(drawn() > 100, `${what}: ${drawn()} faces`) }
+  await call('material', { name: 'curved', color: '#50a060', curve: 1 })
+  await call('recolor', { name: 'box', mat: 'curved' })
+  await grown('curve')
+  await call('material', { name: 'soft', color: '#50a060', organic: true, thickness: 0.1 })
+  await call('add_mesh', { name: 'rod', positions: [[3, 0, 0], [4, 0, 0], [4, 1, 0]], faces: [], edges: [{ v: [0, 1], mat: 'soft' }, { v: [1, 2], mat: 'soft' }] })
+  await call('recolor', { name: 'box', mat: 'gilt' })
+  await wait(100)
+  await grown('organic')
+  await call('remove', { name: 'rod' })
+  await call('thicken', { name: 'box', thickness: 0.05 })
+  await wait(100)
+  assert.ok(drawn() >= 12, `${drawn()} faces`)
+  assert.equal(page.api.state.faces >= 6, true)
+})
+test('/save writes to Downloads and replaces only its own files', async () => {
+  const { saved } = await call('save', { name: 'minta' })
+  assert.equal(saved, join(home, 'Downloads', 'minta.3draft'))
+  assert.equal(JSON.parse(readFileSync(saved)).objects.length, 1)
+  await call('add_box', { name: 'three', size: [1, 1, 1] })
+  assert.equal(page.unsaved, true)
+  assert.equal((await call('save')).saved, saved)
+  assert.equal(page.unsaved, false)
+  assert.equal(JSON.parse(readFileSync(saved)).objects.length, 2)
+  writeFileSync(join(home, 'Downloads', 'theirs.3draft'), 'theirs')
+  assert.match(await handOver('theirs.3draft', 'mine', true), /theirs \(1\)\.3draft$/)
+  assert.equal(readFileSync(join(home, 'Downloads', 'theirs.3draft'), 'utf8'), 'theirs')
+  await call('command', { line: '/new' })
+  assert.equal(page.api.state.objects, 0)
+  await call('command', { line: '/load minta' })
+  assert.equal(page.api.state.objects, 2)
+  assert.ok(existsSync(join(home, 'store')) && readdirSync(join(home, 'store')).length)
+})
+test('unsupported materials and a demo mark survive opening and saving', async () => {
+  const mesh = { positions: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], faces: [{ v: [0, 1, 2], mat: 'page' }, { v: [2, 1, 0], mat: 'rust' }] }
+  const palette = [{ name: 'page', color: '#112233', metal: 0, rough: 1, alpha: 1, emit: 0, url: 'https://example.com/' }, { name: 'rust', color: '#445566', metal: 0, rough: 1, alpha: 1, emit: 0, procedural: { kind: 'rust', scale: 2 } }]
+  const path = join(home, 'odd.3draft')
+  writeFileSync(path, JSON.stringify({ format: '3draft-scene', version: 1, name: 'odd', palette, demo: true, objects: [{ name: 'sheet', mesh }] }))
+  await call('open', { path })
+  const out = JSON.parse(readFileSync((await call('save', { name: 'odd' })).saved))
+  assert.equal(out.demo, true)
+  assert.equal(out.palette.find((m) => m.name === 'page').url, 'https://example.com/')
+  assert.equal(out.palette.find((m) => m.name === 'rust').procedural.kind, 'rust')
+})
+// a wavy sheet of n x n quads
+const sheet = (n, dx = 0) => ({ positions: Array.from({ length: (n + 1) ** 2 }, (_, i) => [(i % (n + 1)) + dx, Math.sin(i), Math.floor(i / (n + 1))]), faces: Array.from({ length: n * n }, (_, i) => { const a = i + Math.floor(i / n); return { v: [a, a + n + 1, a + n + 2, a + 1], color: '#808080' } }) })
+test('a drag sends only the object that moved, as if it were made anew', () => {
+  const r = new Renderer(), view = { dir: [0, 0, 1], up: [0, 1, 0] }, a = sheet(20), b = sheet(12), palette = {}
+  const show = (parts) => { r.mesh = null; r.render(null, view, { size: 500, fit: { center: [0, 0, 0], radius: 5 }, palette, parts, smooth: 0 }); return r.mesh }
+  const all = show([a, b])
+  assert.ok(all.size > 0)
+  assert.equal(all.patches.length, 2)
+  assert.equal(show([a, b]), null)
+  const to = { positions: b.positions.map(([x, y, z]) => [x + 0.25, y, z - 0.5]), faces: b.faces }, step = show([a, to])
+  assert.equal(step.size, -1)
+  assert.deepEqual(step.patches.map((p) => p.at), [all.patches[1].at])
+  const fresh = new Float32Array(compile(to, r.frame, palette, 0).bytes.buffer), sent = new Float32Array(step.patches[0].bytes.buffer)
+  assert.ok(fresh.every((v, i) => i % 8 > 5 || Math.abs(v - sent[i]) < 1e-5))
+  assert.equal(moved(r.chunks.get(b), b, { ...b, positions: b.positions.map(([x, y, z]) => [x * 2, y, z]) }, r.frame), null)
+  const bigger = show([a, to, sheet(30)])
+  assert.equal(bigger.spans.length % 9, 0)
+  let drawn = 0
+  for (let i = 1; i < bigger.spans.length; i += 9) drawn += bigger.spans[i]
+  assert.equal(drawn, (400 + 144 + 900) * 6)
+})
+test('the ray visits every face it could meet, and few others', () => {
+  const m = sheet(40), seen = []
+  near(m, [10.5, 50, 20.5], [0, -1, 0], (f, i) => seen.push(i))
+  assert.ok(seen.includes(20 * 40 + 10))
+  assert.ok(seen.length < 200, `${seen.length}`)
+  assert.deepEqual(seen, [...seen].sort((a, b) => a - b))
+})
+test('an event that fails is reported and the next one still arrives', () => {
+  const at = painter.at, log = console.error, before = globalThis.__domErrors.length
+  painter.at = () => { throw Error('broken') }
+  console.error = () => {}
+  page.input([[1, 300, 300, 0, 0]])
+  painter.at = at
+  console.error = log
+  page.input([[1, 310, 320, 0, 0]])
+  assert.equal(globalThis.__domErrors.splice(before).length, 1)
+  assert.deepEqual([page.mouse.x, page.mouse.y], [310, 320])
+})
+test('the left-out parts are not offered', async () => {
+  const names = (await live.tools()).map((t) => t.name)
+  for (const gone of ['add_character', 'sketch', 'set_screen', 'view_sky', 'export', 'import']) assert.ok(!names.includes(gone), gone)
+  for (const line of ['/import x', '/char', '/proc rust', '/vr', '/daily']) await assert.rejects(call('command', { line }), /no such command/, line)
+})
+test('the Enter box takes typed text', async () => {
+  await send([5, 13, 40, 0, 0], [6, 13, 40, 0, 0])
+  assert.equal(document.activeElement.id, 'findInput')
+  for (const c of 'árvíz') await send([[5, 97, 4, 0, 0], [7, ...Buffer.from(c)]], [6, 97, 4, 0, 0])
+  assert.equal(document.getElementById('findInput').value, 'árvíz')
+  await escape()
+  await escape()
+  assert.equal(codeOf(100), 'IntlBackslash')
+})

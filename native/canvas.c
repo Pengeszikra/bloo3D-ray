@@ -6,7 +6,12 @@ int32_t br_edit(const uint8_t *p,size_t n){
     char *dir=SDL_GetBasePath();
     if(!dir||n>=4096)return 1;
     char script[8192],path[4096];
+    // The Spider-Paint editor draws its text with CoreText; other systems keep the first editor.
+#ifdef __APPLE__
+    snprintf(script,sizeof script,"%seditor/native.mjs",dir);
+#else
     snprintf(script,sizeof script,"%seditor/host.mjs",dir);
+#endif
     SDL_free(dir);
     if(n)memcpy(path,p,n);
     path[n]=0;

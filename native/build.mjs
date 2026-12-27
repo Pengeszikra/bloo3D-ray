@@ -29,6 +29,21 @@ function shaders() {
       shader = 'uniform float exposure; uniform vec3 tint;\n'+shader
         .replace('pixel=vec4(c,1.)','pixel=vec4(c*sqrt(exposure)*tint,1.)');
     }
+    // The editor looks from anywhere (inside a room, under the floor, a kilometre away): depth in slabs (paint.c),
+    // no floor from below, and the page's light switch and background colour.
+    if (shader.includes('1.001*view.z-.08')) {
+      shader = shader.replace('1.001*view.z-.08','hosted?slab.x*view.z-slab.y:1.001*view.z-.08')
+        .replace('void main(){','uniform bool hosted;uniform vec2 slab;\n    void main(){');
+    }
+    if (shader.includes('float metal=params.x')) {
+      shader = shader.replace('void main(){\n      vec3 view=eye','uniform bool unlit;\n    void main(){\n      vec3 view=eye')
+        .replace('pixel=vec4(pow(c','if(unlit)c=albedo.rgb;\n      pixel=vec4(pow(c');
+      if(!shader.includes('bool unlit')||!shader.includes('if(unlit)'))throw Error('Model shader changed');
+    }
+    if (shader.includes('uniform sampler2D reflection')) {
+      shader = shader.replace('void main(){','uniform vec4 sky;\n    void main(){').replace('if(ray.y<-.00001)','if(ray.y<-.00001&&eye.y>ground)')
+        .replace(/}\s*$/,'  if(sky.a>0.)pixel=vec4(sky.rgb,1.);\n    }');
+    }
     return JSON.stringify('#version 330 core\n'+shader);
   }
   let header='';
@@ -56,7 +71,7 @@ try {
         c_flags: ["-I/opt/homebrew/include", "-I/usr/local/include"]
         ld_flags: ["-L/opt/homebrew/lib", "-L/usr/local/lib"]
         libs: ["SDL2"]
-        frameworks: ["OpenGL"]
+        frameworks: ["OpenGL", "CoreText", "CoreGraphics", "CoreFoundation"]
       }
       linux: Link { c_sources: ["window.c"], libs: ["SDL2","GL","m"] }
     } }
@@ -67,7 +82,7 @@ try {
   if(!cli.includes(hook))throw Error('Missing CLI entry point');
   write('main.blood',cli.replace(hook,hook+'\n'+read('native/dispatch.blood.in')));
   write('desktop.blood',read('native/desktop.blood.in'));
-  write('window.c',shaders()+read('native/window.c')+'\n'+read('native/canvas.c'));
+  write('window.c',shaders()+read('native/window.c')+'\n'+read('native/canvas.c')+'\n'+read('native/paint.c'));
   const blood=(...args)=>execFileSync('blood',args,{cwd,stdio:'inherit'});
   blood('check');
   blood('test','--release');

@@ -4,6 +4,7 @@ namespace ray
 // turntable state and never lends a buffer past the end of an FFI call.
 extern service Desktop {
     fn canvas() -> i32 = "br_canvas";
+    fn paint() -> i32 = "br_paint";
     fn edit(path: [u8]) -> i32 = "br_edit";
     fn open(data: [u8], opaque: u64, hidden: i32) -> i32 = "br_open";
     fn close() = "br_close";
