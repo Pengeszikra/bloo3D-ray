@@ -1,0 +1,183 @@
+namespace ray
+
+struct Camera { eye: V, forward: V, right: V, up: V, floor_y: f64, span: f64, width: u64, height: u64, samples: u64 }
+
+fn camera(w: World, width: u64, samples: u64, yaw: f64, pitch: f64) -> Camera {
+    let root = w.nodes[0]
+    let a = yaw*0.01745329252
+    let b = pitch*0.01745329252
+    let back = v(std.f64.sin(a)*std.f64.cos(b),std.f64.sin(b),std.f64.cos(a)*std.f64.cos(b))
+    let right = v(std.f64.cos(a),0.0,-std.f64.sin(a))
+    let up = cross(back,right)
+    let size = sub(root.hi,root.lo)
+    let span = largest(size)
+    let center = mix(root.lo,root.hi,0.5)
+    let half = scale(size,0.5)
+    let dist = 0.0
+    // Fit all eight corners, including foreshortening.
+    for i in 0..8u64 {
+        let q = v(if i%2==0 { half.x } else { -half.x },
+            if i%4<2 { half.y } else { -half.y },if i<4 { half.z } else { -half.z })
+        dist = std.f64.max(dist,dot(q,back)+std.f64.max(3.12*std.f64.abs(dot(q,right)),5.55*std.f64.abs(dot(q,up))))
+    }
+    // Shift the lens to center the projected silhouette of asymmetric objects.
+    let eye = add(center,scale(back,dist))
+    let forward = scale(back,-1.0)
+    let lo = gray(1e30)
+    let hi = gray(-1e30)
+    for t in w.tris {
+        for p in [t.a,add(t.a,t.e),add(t.a,t.f)] {
+            let q = sub(p,eye)
+            let proj = scale(v(dot(q,right),dot(q,up),0.0),1.0/dot(q,forward))
+            lo = low(lo,proj)
+            hi = high(hi,proj)
+        }
+    }
+    let mid = mix(lo,hi,0.5)
+    let zoom = std.f64.max(hi.x-lo.x,(hi.y-lo.y)*1.95)/0.82
+    let shift = add(scale(right,mid.x),scale(up,mid.y-zoom*0.017))
+    Camera { eye, forward:add(forward,shift),right:scale(right,zoom/0.72),up:scale(up,zoom/0.72),
+        floor_y:root.lo.y-span*0.045,span,width,height:width*9/16,samples }
+}
+
+fn rand(mut seed: u64) -> f64 {
+    seed = (seed*48271)%2147483647
+    seed.to_f64()/2147483647.0
+}
+fn jitter(mut seed: u64) -> V {
+    v(rand(mut seed)-0.5,rand(mut seed)-0.5,rand(mut seed)-0.5)
+}
+fn panel(d: V, axis_dir: V, width: f64, height: f64) -> f64 {
+    let normal = unit(axis_dir)
+    let z = dot(d,normal)
+    if z<=0.0 { return 0.0 }
+    let right = unit(cross(v(0.0,1.0,0.0),normal))
+    let u = std.f64.abs(dot(d,right))/(z*width)
+    let y = std.f64.abs(dot(d,cross(normal,right)))/(z*height)
+    sat((1.0-std.f64.max(u,y))*16.0)
+}
+
+// Luminous strip banks in the reflection environment.
+fn studio(d: V) -> V {
+    let c = mix(v(0.009,0.015,0.027),v(0.48,0.65,0.85),sat(d.y))
+    c = add(c,scale(v(8.0,11.0,15.0),panel(d,v(1.0,0.65,-0.5),1.2,0.12)))
+    c = add(c,scale(v(12.0,9.0,6.0),panel(d,v(-0.9,0.32,0.8),0.06,0.62)))
+    c = add(c,gray(7.0*panel(d,v(-0.3,1.0,-0.4),1.0,0.35)))
+    add(c,gray(4.0*panel(d,v(0.5,0.28,1.0),0.5,0.035)))
+}
+
+fn lamp(w: World,p: V,n: V,l: V,color: V,span: f64) -> V {
+    let weight = dot(n,l)
+    if weight<=0.0 { return gray(0.0) }
+    if trace(w,p,l,span*2.0,true).index<w.tris.len() { return gray(0.0) }
+    scale(color,weight)
+}
+
+fn radiance(w: World,cam: Camera,o: V,d: V,depth: u64,mut seed: u64) -> V {
+    if depth>=4 { return studio(d) }
+    let h = trace(w,o,d,cam.span*100.0,false)
+    let eps = cam.span*0.000002
+    if h.index==w.tris.len() {
+        if depth>0 { return studio(d) }
+        let backdrop = v(0.009,0.015,0.027)
+        if d.y>=-0.00001 { return add(backdrop,scale(v(0.08,0.12,0.2),sat(d.y*d.y*3.5))) }
+        let p = add(o,scale(d,(cam.floor_y-o.y)/d.y))
+        let offset = scale(sub(p,mix(w.nodes[0].lo,w.nodes[0].hi,0.5)),1.0/cam.span)
+        let fall = std.f64.exp(-2.2*dot(offset,offset))
+        let floor = mix(backdrop,v(0.11,0.145,0.19),fall)
+        let to_light = unit(add(v(-0.35,1.0,0.35),scale(jitter(mut seed),0.38)))
+        let shadow = trace(w,p,to_light,cam.span,true)
+        if shadow.index<w.tris.len() { floor = scale(floor,0.15) }
+        let r = unit(add(v(d.x,-d.y,d.z),scale(jitter(mut seed),0.045)))
+        let reflected = if trace(w,p,r,cam.span*12.0,true).index==w.tris.len() { gray(0.0) } else { radiance(w,cam,p,r,depth+1,mut seed) }
+        return mix(floor,reflected,0.14*fall)
+    }
+    let t = w.tris[h.index]
+    let m = w.paints[t.mat]
+    let g = if dot(t.n,d)>0.0 { scale(t.n,-1.0) } else { t.n }
+    let interp = unit(add(scale(t.na,1.0-h.u-h.bary),add(scale(t.nb,h.u),scale(t.nc,h.bary))))
+    let n = if dot(interp,g)<0.0 { scale(interp,-1.0) } else { interp }
+    if dot(n,d)>=0.0 { n = g }
+    let p = add(o,scale(d,h.dist))
+    let above = add(p,scale(g,eps))
+    let view = sat(-dot(n,d))
+    let f0 = mix(gray(0.04),m.color,m.metal)
+    let fresnel = mix(f0,gray(1.0),std.f64.pow(1.0-view,5.0))
+    let r = unit(add(add(d,scale(n,2.0*view)),scale(jitter(mut seed),m.rough*m.rough*0.75)))
+    if dot(r,g)<0.0 { r = sub(r,scale(g,2.0*dot(r,g))) }
+    let reflection = if depth<2 { radiance(w,cam,above,r,depth+1,mut seed) } else { studio(r) }
+    let key = unit(add(v(-0.35,1.0,0.35),scale(jitter(mut seed),0.38)))
+    let rim = unit(add(v(0.75,0.6,-0.8),scale(jitter(mut seed),0.36)))
+    let light = add(gray(0.2+0.12*n.y),lamp(w,above,n,key,v(2.4,2.15,1.9),cam.span))
+    light = add(light,lamp(w,above,n,rim,v(0.75,1.2,2.0),cam.span))
+    let base = scale(mul(m.color,light),1.0-m.metal)
+    if m.alpha<1.0 {
+        let behind = radiance(w,cam,sub(p,scale(g,eps)),d,depth+1,mut seed)
+        base = mix(behind,base,m.alpha)
+    }
+    add(scale(m.color,m.emit*5.0),add(mul(reflection,fresnel),mul(base,sub(gray(1.0),fresnel))))
+}
+
+fn channel(x: f64) -> u8 {
+    let a = sat(x*(2.51*x+0.03)/(x*(2.43*x+0.59)+0.14))
+    (255.0*std.f64.pow(a,1.0/2.2)+0.5).to_u8()
+}
+
+fn scanline(w: World,cam: Camera,y: u64) -> Vec<V> {
+    let row: Vec<V> = []
+    for x in 0..cam.width {
+        let seed = 1+(x+cam.width*y)*13%2147483646
+        let _ = rand(mut seed)
+        let _ = rand(mut seed)
+        let color = gray(0.0)
+        for _ in 0..cam.samples {
+            let u = (x.to_f64()+rand(mut seed)-0.5*cam.width.to_f64())*0.72/cam.width.to_f64()
+            let v0 = (0.5*cam.height.to_f64()-y.to_f64()-rand(mut seed))*0.72/cam.width.to_f64()
+            let d = unit(add(cam.forward,add(scale(cam.right,u),scale(cam.up,v0))))
+            color = add(color,radiance(w,cam,cam.eye,d,0,mut seed))
+        }
+        color = scale(color,1.0/cam.samples.to_f64())
+        row.push(color)
+    }
+    row
+}
+
+// Separable tent filter on highlights in linear light, before tone mapping.
+fn bloom(line: Vec<V>, radius: u64) -> Vec<V> {
+    let dst: Vec<V> = []
+    let norm = 1.0/((radius+1)*(radius+1)).to_f64()
+    for x in 0..line.len() {
+        let c = gray(0.0)
+        let start = if x>radius { x-radius } else { 0u64 }
+        for i in start..std.num.min(line.len(),x+radius+1) {
+            let delta = if x>i { x-i } else { i-x }
+            c = add(c,scale(line[i],(radius+1-delta).to_f64()))
+        }
+        dst.push(scale(c,norm))
+    }
+    dst
+}
+
+fn develop(pixels: Vec<Vec<V>>,cam: Camera) -> Vec<Vec<u8>> {
+    let radius = std.num.max(2u64,cam.width/42)
+    let glow: Vec<Vec<V>> = []
+    for row in pixels {
+        let highlights: Vec<V> = []
+        for c in row { highlights.push(high(gray(0.0),sub(c,gray(1.2)))) }
+        glow.push(bloom(highlights,radius))
+    }
+    let rows: Vec<Vec<u8>> = []
+    for _ in 0..cam.height { rows.push([0]) }
+    for x in 0..cam.width {
+        let col: Vec<V> = []
+        for row in glow { col.push(row[x]) }
+        let light = bloom(col,radius)
+        for y in 0..cam.height {
+            let c = add(pixels[y][x],scale(light[y],0.085))
+            rows[y].push(channel(c.x))
+            rows[y].push(channel(c.y))
+            rows[y].push(channel(c.z))
+        }
+    }
+    rows
+}

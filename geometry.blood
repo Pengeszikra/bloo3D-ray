@@ -1,0 +1,95 @@
+namespace ray
+
+@derive(Copy)
+struct V { x: f64, y: f64, z: f64 }
+fn v(x: f64, y: f64, z: f64) -> V { V { x, y, z } }
+fn gray(x: f64) -> V { v(x,x,x) }
+fn add(a: V, b: V) -> V { v(a.x+b.x,a.y+b.y,a.z+b.z) }
+fn sub(a: V, b: V) -> V { v(a.x-b.x,a.y-b.y,a.z-b.z) }
+fn mul(a: V, b: V) -> V { v(a.x*b.x,a.y*b.y,a.z*b.z) }
+fn scale(a: V, s: f64) -> V { v(a.x*s,a.y*s,a.z*s) }
+fn mix(a: V, b: V, t: f64) -> V { add(scale(a,1.0-t),scale(b,t)) }
+fn dot(a: V, b: V) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+fn cross(a: V,b: V) -> V { v(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x) }
+fn unit(a: V) -> V { scale(a,1.0/std.f64.sqrt(std.f64.max(1e-30,dot(a,a)))) }
+fn low(a: V,b: V) -> V { v(std.f64.min(a.x,b.x),std.f64.min(a.y,b.y),std.f64.min(a.z,b.z)) }
+fn high(a: V,b: V) -> V { v(std.f64.max(a.x,b.x),std.f64.max(a.y,b.y),std.f64.max(a.z,b.z)) }
+fn axis(a: V,i: u64) -> f64 { if i==0 { a.x } else if i==1 { a.y } else { a.z } }
+fn largest(a: V) -> f64 { std.f64.max(a.x,std.f64.max(a.y,a.z)) }
+fn smallest(a: V) -> f64 { std.f64.min(a.x,std.f64.min(a.y,a.z)) }
+fn sat(x: f64) -> f64 { std.f64.clamp(x,0.0,1.0) }
+
+@derive(Copy)
+struct Surface { color: V, metal: f64, rough: f64, alpha: f64, emit: f64 }
+struct Tri { a: V, e: V, f: V, n: V, na: V, nb: V, nc: V, mat: u64 }
+struct Node { lo: V, hi: V, start: u64, end: u64, skip: u64 }
+struct World { tris: Vec<Tri>, nodes: Vec<Node>, paints: Vec<Surface> }
+
+// Preorder BVH. A miss jumps over the entire subtree without a traversal stack.
+fn build(mut w: World, start: u64, end: u64, depth: u64) {
+    let lo = gray(1e30)
+    let hi = gray(-1e30)
+    for i in start..end {
+        let t = w.tris[i]
+        let b = add(t.a,t.e)
+        let c = add(t.a,t.f)
+        lo = low(lo,low(t.a,low(b,c)))
+        hi = high(hi,high(t.a,high(b,c)))
+    }
+    let slot = w.nodes.len()
+    w.nodes.push(Node { lo,hi,start,end,skip:slot+1 })
+    if end-start <= 6 || depth >= 40 { return }
+    let size = sub(hi,lo)
+    let k: u64 = if size.x == largest(size) { 0 } else if size.y >= size.z { 1 } else { 2 }
+    let split = axis(add(lo,hi),k)*0.5
+    let mid = start
+    for i in start..end {
+        let t = w.tris[i]
+        if axis(t.a,k)+axis(add(t.e,t.f),k)/3.0 < split {
+            w.tris.swap(mid,i)
+            mid += 1
+        }
+    }
+    if mid==start || mid==end { mid = start+(end-start)/2 }
+    build(mut w,start,mid,depth+1)
+    build(mut w,mid,end,depth+1)
+    let skip = w.nodes.len()
+    w.nodes[slot] = Node { lo,hi,start,end:start,skip }
+}
+
+@derive(Copy)
+struct Hit { dist: f64, index: u64, u: f64, bary: f64 }
+fn inv(x: f64) -> f64 { if std.f64.abs(x)<1e-20 { 1e20 } else { 1.0/x } }
+fn trace(w: World, o: V, d: V, limit: f64, any_hit: bool) -> Hit {
+    let best = Hit { dist:limit,index:w.tris.len(),u:0.0,bary:0.0 }
+    let id = v(inv(d.x),inv(d.y),inv(d.z))
+    let i: u64 = 0
+    while i<w.nodes.len() {
+        let node = w.nodes[i]
+        let a = mul(sub(node.lo,o),id)
+        let b = mul(sub(node.hi,o),id)
+        if std.f64.max(0.0,largest(low(a,b))) > std.f64.min(best.dist,smallest(high(a,b))) {
+            i = node.skip
+            continue
+        }
+        i += 1
+        for j in node.start..node.end {
+            let t = w.tris[j]
+            let p = cross(d,t.f)
+            let det = dot(t.e,p)
+            if std.f64.abs(det)<1e-16 { continue }
+            let s = sub(o,t.a)
+            let u = dot(s,p)/det
+            if u<0.0 || u>1.0 { continue }
+            let q = cross(s,t.e)
+            let b2 = dot(d,q)/det
+            if b2<0.0 || u+b2>1.0 { continue }
+            let dist = dot(t.f,q)/det
+            if dist>1e-7 && dist<best.dist {
+                best = Hit { dist,index:j,u,bary:b2 }
+                if any_hit { return best }
+            }
+        }
+    }
+    best
+}

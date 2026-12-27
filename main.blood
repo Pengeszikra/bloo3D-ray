@@ -1,0 +1,153 @@
+namespace ray
+
+@derive(std.Json)
+struct Paint {
+    name: str, color: str, metal: f64 = 0.0, rough: f64 = 0.5,
+    alpha: f64 = 1.0, emit: f64 = 0.0
+}
+@derive(std.Json)
+struct Mesh {
+    pos: Vec<f64>, faces: Vec<Vec<u64>>, mats: Vec<str> = [], faceMats: Vec<i64>,
+    faceColors: Map<str,Option<str>> = Map.new()
+}
+@derive(std.Json)
+struct Item { mesh: Mesh }
+@derive(std.Json)
+struct Scene { format: str, version: u64, palette: Vec<Paint>, objects: Vec<Item> }
+
+@derive(Copy)
+struct InvalidScene {}
+
+fn point(m: Mesh,i: u64) -> V fails { InvalidScene } {
+    if i>=m.pos.len()/3 { fail InvalidScene {} }
+    v(m.pos[3*i],m.pos[3*i+1],m.pos[3*i+2])
+}
+
+fn linear(x: u8) -> f64 {
+    let a = x.to_f64()/255.0
+    if a<=0.04045 { a/12.92 } else { std.f64.pow((a+0.055)/1.055,2.4) }
+}
+
+fn hex_color(code: str) -> V fails { InvalidScene, std.Malformed } {
+    if code.len()!=7 || !code.starts_with("#") { fail InvalidScene {} }
+    let rgb = std.enc.hex_decode_vec(code[1..7])?
+    v(linear(rgb[0]),linear(rgb[1]),linear(rgb[2]))
+}
+
+fn load(scene: Scene) -> World fails { InvalidScene, std.Malformed } {
+    if scene.format!="3draft-scene" || scene.version!=3 { fail InvalidScene {} }
+    let w = World { tris:[],nodes:[],paints:[] }
+    for p in scene.palette {
+        let color = hex_color(p.color)?
+        w.paints.push(Surface { color, metal:sat(p.metal), rough:sat(p.rough),
+            alpha:sat(p.alpha), emit:std.f64.max(0.0,p.emit) })
+    }
+    for item in scene.objects {
+        append_mesh(mut w, item.mesh, scene.palette)?
+    }
+    if w.tris.is_empty() { fail InvalidScene {} }
+    build(mut w,0,w.tris.len(),0)
+    w
+}
+
+fn smooth(normals: Vec<V>,g: V) -> V {
+    let n = gray(0.0)
+    for x in normals {
+        if dot(x,g)>0.82 { n = add(n,x) }
+    }
+    if dot(n,n)<0.01 { g } else { unit(n) }
+}
+
+fn append_mesh(mut w: World,m: Mesh,palette: Vec<Paint>) fails { InvalidScene, std.Malformed } {
+    if m.pos.len()%3!=0 || m.faceMats.len()%2!=0 { fail InvalidScene {} }
+    let ids: Vec<u64> = []
+    for name in m.mats {
+        let j: u64 = 0
+        while j<palette.len() && palette[j].name!=name { j+=1 }
+        if j==palette.len() { fail InvalidScene {} }
+        ids.push(j)
+    }
+    // One polygon normal per incident face so triangulation doesn't bias the shading.
+    let incident: Vec<Vec<V>> = []
+    for _ in 0..(m.pos.len()/3) { incident.push([]) }
+    for face in m.faces {
+        if face.len()<3 { fail InvalidScene {} }
+        let sum = gray(0.0)
+        let a = point(m,face[0])?
+        for k in 2..face.len() {
+            sum = add(sum,cross(sub(point(m,face[k-1])?,a),sub(point(m,face[k])?,a)))
+        }
+        let normal = unit(sum)
+        for id in face { incident[id].push(normal) }
+    }
+    // faceMats is a run-length stream of local slot, polygon count.
+    let index: u64 = 0
+    for run in 0..(m.faceMats.len()/2) {
+        let slot = m.faceMats[run*2]
+        if slot < -1 || m.faceMats[run*2+1]<0 { fail InvalidScene {} }
+        let count = m.faceMats[run*2+1].to_u64()
+        if slot>=ids.len().to_i64() || count>m.faces.len()-index { fail InvalidScene {} }
+        for i in index..(index+count) {
+            let mat = if slot<0 { w.paints.len() } else { ids[slot.to_u64()] }
+            if m.faceColors.get_view("$i") is .Some(entry) {
+                if entry is .Some(code) {
+                    let color = hex_color(code)?
+                    let paint = if slot<0 {
+                        Surface { color, metal:0.0, rough:0.55, alpha:1.0, emit:0.0 }
+                    } else { w.paints[mat] }
+                    paint.color = color
+                    mat = w.paints.len()
+                    w.paints.push(paint)
+                }
+            }
+            if mat>=w.paints.len() { fail InvalidScene {} }
+            let face = m.faces[i]
+            if face.len()<3 { fail InvalidScene {} }
+            let a = point(m,face[0])?
+            let e = sub(point(m,face[1])?,a)
+            for k in 2..face.len() {
+                let f = sub(point(m,face[k])?,a)
+                let n = cross(e,f)
+                if dot(n,n)>1e-24 {
+                    let g = unit(n)
+                    w.tris.push(Tri { a,e,f,n:g,mat,
+                        na:smooth(incident[face[0]],g),nb:smooth(incident[face[k-1]],g),
+                        nc:smooth(incident[face[k]],g) })
+                }
+                e = f
+            }
+        }
+        index+=count
+    }
+    if index!=m.faces.len() { fail InvalidScene {} }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, InvalidScene, std.Overflow } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len()<2 || args.len()>6 || !args[1].ends_with(".png") {
+            std.sys.Stdio.eprintln("Usage: bloo3d-ray input.3draft output.png [width] [samples] [yaw] [pitch]")
+            return 2
+        }
+        let width = if args.len()>2 { std.num.parse_u64(args[2])? } else { 960u64 }
+        let samples = if args.len()>3 { std.num.parse_u64(args[3])? } else { 8u64 }
+        let yaw = if args.len()>4 { std.num.parse_f64(args[4])? } else { 36.0 }
+        let pitch = if args.len()>5 { std.num.parse_f64(args[5])? } else { 9.0 }
+        if width<16 || width>8192 || samples<1 || samples>4096 || !(pitch>0.0 && pitch<90.0) || !(std.f64.abs(yaw)<=3600.0) {
+            std.sys.Stdio.eprintln("Expected width 16..8192, samples 1..4096, yaw -3600..3600 and pitch between 0 and 90 degrees")
+            return 2
+        }
+        let scene = std.json.decode<Scene>(std.sys.Fs.read_text(args[0])?)?
+        let w = load(scene)?
+        let cam = camera(w,width,samples,yaw,pitch)
+        let lines: Vec<u64> = []
+        let faces: u64 = 0
+        for item in scene.objects { faces+=item.mesh.faces.len() }
+        std.sys.Stdio.write_out("${scene.objects.len()} objects, $faces faces, ${w.tris.len()} triangles | ${width}x${cam.height} at $samples spp\n")?
+        for y in 0..cam.height { lines.push(y) }
+        let rows = std.tasks.par_map_dynamic(lines.view_of(),1) { y => scanline(w,cam,y) }
+        let image = png(cam,develop(rows,cam))
+        std.sys.Fs.write_atomic(args[1],image)?
+        0
+    }
+}

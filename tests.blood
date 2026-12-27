@@ -1,0 +1,72 @@
+namespace ray
+
+fn fixture() -> Scene {
+    Scene { format:"3draft-scene", version:3,
+        palette:[Paint { name:"red", color:"#ff0000" },Paint { name:"blue",color:"#0000ff" }],
+        objects:[Item { mesh:Mesh {
+            pos:[-1.0,-1.0,0.0, 1.0,-1.0,0.0, 1.0,1.0,0.0, -1.0,1.0,0.0],
+            faces:[[0,1,2],[0,2,3]], mats:["blue","red"], faceMats:[1,1,0,1]
+        } }] }
+}
+
+test "local material runs resolve by palette name" {
+    let w = load(fixture())?
+    assert w.tris.len()==2
+    assert w.paints[w.tris[0].mat].color.x==1.0
+    assert w.paints[w.tris[1].mat].color.z==1.0
+}
+
+test "face colors without palette" {
+    let s = std.json.decode<Scene>("""
+        {"format":"3draft-scene","version":3,"palette":[],"objects":[{"mesh":{"pos":[0,0,0,1,0,0,0,1,0],"faces":[[0,1,2]],"faceMats":[-1,1],"faceColors":{"0":"#00ff00"}}}]}
+        """)?
+    let w = load(s)?
+    assert w.paints[w.tris[0].mat].color.y==1.0
+}
+
+test "reject invalid run lengths and vertex indices" {
+    let scene = fixture()
+    scene.objects[0].mesh.faceMats = [1,3]
+    let result: Option<World> = try load(scene)
+    assert result is .None
+    scene.objects[0].mesh.faceMats = [1,1]
+    let short_run: Option<World> = try load(scene)
+    assert short_run is .None
+    scene.objects[0].mesh.faceMats = [1,2]
+    scene.objects[0].mesh.faces[0][1] = 4
+    let bad_index: Option<World> = try load(scene)
+    assert bad_index is .None
+}
+
+test "BVH nearest hit, miss, distance limit and reverse side" {
+    let scene = fixture()
+    for i in 1..6u64 {
+        let copy = fixture()
+        copy.objects[0].mesh.pos[2] = i.to_f64()
+        copy.objects[0].mesh.pos[5] = i.to_f64()
+        copy.objects[0].mesh.pos[8] = i.to_f64()
+        copy.objects[0].mesh.pos[11] = i.to_f64()
+        scene.objects.push(copy.objects.swap_remove(0)?)
+    }
+    let w = load(scene)?
+    assert w.nodes.len()>1
+    let d = v(0.0,0.0,-1.0)
+    let o = v(0.3,0.0,7.0)
+    assert trace(w,o,d,20.0,false).dist==2.0
+    assert trace(w,o,d,1.0,true).index==w.tris.len()
+    assert trace(w,v(2.0,0.0,7.0),d,20.0,false).index==w.tris.len()
+    assert trace(w,v(0.3,0.0,-1.0),scale(d,-1.0),20.0,false).dist==1.0
+}
+
+test "render deterministic PNG signature" {
+    let w = load(fixture())?
+    let cam = camera(w,32,2,25.0,10.0)
+    let pixels: Vec<Vec<V>> = []
+    for y in 0..cam.height { pixels.push(scanline(w,cam,y)) }
+    let repeat = scanline(w,cam,5)
+    assert pixels[5][4].x==repeat[4].x
+    let image = png(cam,develop(pixels,cam))
+    assert image.view_of()[0]==137
+    assert image.view_of()[1]==80
+    assert image.view_of()[19]==32
+}
