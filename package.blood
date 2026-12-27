@@ -1,5 +1,5 @@
 Package {
     name: "ray"
-    version: "26.12.27001"
+    version: "26.12.27002"
     entry: "ray.main"
 }
