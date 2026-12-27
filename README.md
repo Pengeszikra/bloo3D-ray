@@ -1,8 +1,10 @@
 # Bloo3D-Ray
 
-A standalone CPU ray tracer for Spider-Paint scenes, written in Blood.
-It reads a local `.3draft` and writes a 16:9 PNG. No changes to the editor,
-no graphics driver, no external renderer and no network access at render time.
+Bloo3D-Ray is the standalone CPU ray tracer in the [3Draft](https://github.com/Pengeszikra/3Draft) ecosystem, written in Blood.
+Create a scene in [Spider-Paint](https://github.com/Pengeszikra/Spider-Paint) or choose one from the [shared model library](https://github.com/Pengeszikra/3draft-models).
+Bloo3D-Ray reads the same local `.3draft` file and renders a 16:9 PNG, leaving the original scene untouched.
+
+Rendering runs offline without a graphics driver or an external renderer.
 
 ![Spider flying car in the virtual studio](preview.jpg)
 
@@ -80,3 +82,24 @@ The pinned car has 142 objects, 31,752 faces and 69,086 nondegenerate
 triangles after import. The preview is a JPEG conversion of the front PNG.
 The original [model](https://github.com/Pengeszikra/3draft-models/blob/aa37903406a64712fdf2231a925bfc7cca6d2332/spider-fly-car.3draft)
 stays in the model library.
+
+## Tüskék és Gyökerek
+
+Bloo3D-Ray is part of [Tüskék és Gyökerek](https://tuskek-es-gyokerek.vercel.app/?lang=en), the independent software workshop behind 3Draft, HEXAW, Spider Paint, Five Percent and spi3der.
+
+<p align="center">
+  <a href="https://tuskek-gyokerek.petervivo.chatgpt.site/">
+    <img src="https://raw.githubusercontent.com/Pengeszikra/spi3derr/main/assets/tgy-logo.webp" alt="Tüskék és Gyökerek" width="220">
+  </a>
+</p>
+
+## License
+
+[MIT](LICENSE) © 2026 Vívó Péter
+
+## Content responsibility
+
+**We provide the tools. You create the worlds. You are responsible for what you create.**
+(*Mi biztosítjuk az eszközöket. Te teremted a világokat. Te felelsz azért, amit létrehozol.*)
+
+See the [content disclaimer in English](DISCLAIMER.md) or [Hungarian](DISCLAIMER.hu.md). It does not change the [MIT license](LICENSE).
