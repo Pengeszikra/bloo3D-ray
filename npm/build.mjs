@@ -18,9 +18,12 @@ sources['main.blood'] = main.slice(0, cut) + read('npm/main.blood.in').replace(/
 if (!sources['package.blood'].includes('version: "' + JSON.parse(read('package.json')).version + '"')) {
   throw new Error('Align package.blood and package.json versions');
 }
+// The release number is metadata only. Keep all other Blood fields covered.
+const engineSources = {...sources, 'package.blood':
+  sources['package.blood'].replace(/version: "[0-9]+\.[0-9]+\.[0-9]+"/, 'version: "<release>"')};
 const manifest = 'npm/wasm.json';
 const hashes = () => ({
-  source: digest(JSON.stringify(sources)),
+  source: digest(JSON.stringify(engineSources)),
   wasm: digest(readFileSync('ray.wasm'))
 });
 if (process.argv.includes('--check')) {

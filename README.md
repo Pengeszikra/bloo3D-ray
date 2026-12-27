@@ -54,7 +54,7 @@ curl -fL https://raw.githubusercontent.com/Pengeszikra/3draft-models/aa37903406a
 If the model library is already checked out next door, skip the download
 and pass `../3draft-models/spider-fly-car.3draft` directly.
 
-## Live turntable · 0.2
+## Live turntable
 
 Open `car.html` in a WebGL 2 browser. On macOS, run `open car.html`.
 The HTML contains the geometry, shaders and controls. You can move it to
@@ -123,9 +123,27 @@ invalid indices fail the render. Glass has no refraction, emissive surfaces
 do not illuminate nearby objects and secondary rays have a bounded depth.
 Weather and full global illumination are outside this version.
 
+## Release from main
+
+Use the same local calendar as Spider-Paint. On 27 December 2026 the first
+release is `26.12.27001` (displayed as `26.12.27.001`), then `26.12.27002`.
+The daily counter resets to 001 at local midnight and stops at 999.
+
+```sh
+npm run release -- --dry-run  # print the next version without writing anything
+npm run release              # test, bump, publish to npm, commit and push main
+```
+
+Start from a clean, current main with npm publish and Git push access.
+If the fast-forward pull brings changes, review them and rerun. The release
+updates package.json and package.blood together. A date bump alone needs
+no compiler. Direct npm publish is guarded. If publishing fails, local
+version files are restored. If Git fails after publication, finish the
+commit or push without running release again.
+
 ## npm maintenance
 
-The package includes `ray.wasm`. After changing the engine or version, use
+The package includes `ray.wasm`. After changing the engine, use
 Blood 0.0.25 and wasm-ld to run `npm run build:wasm`. Commit the updated
 binary and `npm/wasm.json` with the sources. The build reuses the native
 scene loader and substitutes an in-memory entry point for the native CLI.

@@ -13,6 +13,8 @@
   "types": "./npm/index.d.ts",
   "files": ["npm/cli.cjs", "npm/index.cjs", "npm/index.d.ts", "ray.wasm", "DISCLAIMER*.md", "npm/blood", "favicon.svg"],
   "scripts": {
+    "release": "node scripts/release.mjs",
+    "prepublishOnly": "node scripts/check-publish.mjs",
     "build:wasm": "node npm/build.mjs",
     "test": "node --test test/*.test.mjs",
     "prepack": "node npm/build.mjs --check && npm test"
