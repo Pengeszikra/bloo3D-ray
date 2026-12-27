@@ -4,7 +4,7 @@ Bloo3D-Ray is a standalone renderer in the [3Draft](https://github.com/Pengeszik
 Create a scene in [Spider-Paint](https://github.com/Pengeszikra/Spider-Paint) or choose one from the [shared model library](https://github.com/Pengeszikra/3draft-models).
 Bloo3D-Ray reads the same local `.3draft` file and exports an interactive turntable or renders a 16:9 PNG, leaving the original scene untouched.
 
-Both modes work offline. The live view uses WebGL 2. The CPU ray tracer needs no graphics driver.
+All modes work offline. The optional native Studio opens an SDL2/OpenGL window. The live view uses WebGL 2. The CPU ray tracer needs no graphics driver.
 
 ![Spider flying car in the virtual studio](https://raw.githubusercontent.com/Pengeszikra/bloo3D-ray/main/preview.jpg)
 
@@ -36,6 +36,49 @@ synchronously. The npm build uses one CPU thread, limits width to 4096 and
 accepts requests under 128 MiB. Use trusted scenes and small previews first.
 For larger stills the native CLI below can use multiple CPU cores.
 Both builds produce the same offline WebGL viewer.
+
+## Native Studio
+
+Build from this checkout with Blood 0.0.25, Node 18+, a C compiler and SDL2.
+On Apple Silicon install Xcode Command Line Tools and run the following from the repo root.
+On Debian or Ubuntu replace the Homebrew step with `sudo apt install libsdl2-dev libgl-dev`.
+
+```sh
+brew install sdl2
+npm run build:studio
+./bloo3d-ray --studio ../3draft-models/spider-fly-car.3draft
+```
+
+![Native Studio with the flying car and toolbar](https://raw.githubusercontent.com/Pengeszikra/bloo3D-ray/main/native/preview.jpg)
+
+Drag to orbit and tilt, scroll to zoom. Hover over the toolbar for hints in the window title.
+
+| Key | Action |
+| --- | --- |
+| Space | Pause or resume rotation |
+| − / + | Change rotation speed |
+| [ / ] | Adjust exposure |
+| , / . | Adjust global surface roughness |
+| W | Cycle studio, night and screen-space rain |
+| R | Reset the stage |
+| P | Start a progressive CPU still or return to live view |
+| S | Save the current image without controls as the next available `studio-N.png` |
+| Esc | Quit |
+
+The CPU still refines 800×450 pixels up to 16 samples per pixel. Save after the first pass.
+It uses the camera controls and exposure with its own studio lighting. Weather and
+roughness overrides apply only to the OpenGL preview.
+
+Append a PNG path to capture a single OpenGL frame in a hidden window.
+This still requires an OpenGL context (3.3 core on Linux, 4.1 core on macOS).
+
+```sh
+./bloo3d-ray --studio spider-fly-car.3draft frame.png
+```
+
+Studio includes the regular CLI modes. A plain Blood build replaces the executable
+with the CLI-only version. The npm WebAssembly package excludes Studio.
+Tested with Linux Mesa software rendering. Apple Silicon verification is pending.
 
 ## Native build
 

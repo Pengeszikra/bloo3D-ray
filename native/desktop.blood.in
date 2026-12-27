@@ -1,0 +1,190 @@
+namespace ray
+
+// The platform only owns the window and GPU resources. Blood keeps the
+// turntable state and never lends a buffer past the end of an FFI call.
+extern service Desktop {
+    fn open(data: [u8], opaque: u64, hidden: i32) -> i32 = "br_open";
+    fn close() = "br_close";
+    fn event(waiting: i32) -> i32 = "br_event";
+    fn delta(axis_id: i32) -> f64 = "br_delta";
+    fn clock() -> f64 = "br_clock";
+    fn draw(angle: f64, pitch: f64, zoom: f64, light: f64, rough: f64, speed: f64, weather: i32) -> u64 = "br_draw";
+    fn proof(rgb: [u8], rows: u64, samples: u64) = "br_proof";
+    fn present() = "br_present";
+    fn capture(mut pixels: [u8]) -> i32 = "br_capture";
+}
+
+struct Stage {
+    angle: f64 = 36.0, pitch: f64 = 9.0, zoom: f64 = 1.0,
+    speed: f64 = 1.0, light: f64 = 1.0, rough: f64 = 0.0,
+    playing: bool = true, weather: i32 = 0
+}
+
+fn control(mut s: Stage, action: i32) {
+    match action {
+        1 => s.playing = !s.playing
+        2 => s.speed = std.f64.max(0.25,s.speed*0.5)
+        3 => s.speed = std.f64.min(4.0,s.speed*2.0)
+        4 => s.light = std.f64.max(0.125,s.light/1.26)
+        5 => s.light = std.f64.min(8.0,s.light*1.26)
+        6 => s.rough = std.f64.max(-0.75,s.rough-0.1)
+        7 => s.rough = std.f64.min(0.75,s.rough+0.1)
+        8 => s.weather = (s.weather+1)%3
+        9 => s = Stage {}
+        _ => {}
+    }
+}
+
+fn save_frame(size: u64,path: str) -> u8 needs { Desktop, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let width = size >> 32
+    let height = size & 4294967295
+    let stride = width*3
+    let pixels = std.bytes.Bytes.new()
+    pixels.resize(stride*height,0)
+    if Desktop.capture(mut pixels.slice_mut(0,stride*height))!=0 {
+        std.sys.Stdio.eprintln("GPU readback failed")
+        return 1
+    }
+    let rows: Vec<Vec<u8>> = []
+    for y in 0..height {
+        let start = (height-1-y)*stride
+        let row: Vec<u8> = [0]
+        row.push_bytes(pixels.view_range(start,start+stride))
+        rows.push(move row)
+    }
+    let zero = gray(0.0)
+    let size_only = Camera { width,height,eye:zero,forward:zero,right:zero,up:zero,span:1.0,floor_y:0.0,samples:1 }
+    std.sys.Fs.write_atomic(path,png(size_only,rows))?
+    std.sys.Stdio.write_out("Saved $path\n")?
+    0
+}
+
+fn studio_loop(w: World,args: Vec<str>) -> u8 needs { std.tasks.Tasks, Desktop, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    stream(w,false,mut data)
+    let opaque = data.len()/32
+    stream(w,true,mut data)
+    let single = args.len()==3
+    if data.len()==0 || Desktop.open(data,opaque,if single { 1 } else { 0 })!=0 {
+        std.sys.Stdio.eprintln("Could not start Studio. Check the scene and OpenGL 3.3 support.")
+        return 1
+    }
+    defer Desktop.close()
+    let s = Stage {}
+    let last = Desktop.clock()
+    let number: u64 = 1
+    let first = true
+    loop {
+        let event = if first { 0i32 } else { Desktop.event(if s.playing || s.weather==2 { 0 } else { 1 }) }
+        if event<0 { break }
+        let now = Desktop.clock()
+        if !first && s.playing && event!=11 {
+            s.angle += std.f64.clamp(now-last,0.0,0.1)*15.0*s.speed
+        }
+        first = false
+        last = now
+        if event==13 {
+            if !proof_loop(w,s,mut number)? { break }
+            last=Desktop.clock()
+        }
+        control(mut s,event)
+        if event==11 {
+            s.angle -= Desktop.delta(0)*0.45
+            s.pitch = std.f64.clamp(s.pitch+Desktop.delta(1)*0.32,1.0,82.0)
+        }
+        if event==12 {
+            s.zoom = std.f64.clamp(s.zoom*std.f64.exp(Desktop.delta(0)*0.08),0.45,2.0)
+        }
+        let rate = if s.playing { s.speed } else { 0.0 }
+        let size = Desktop.draw(s.angle,s.pitch,s.zoom,s.light,s.rough,rate,s.weather)
+        if size==0 { return 1 }
+        if single {
+            return save_frame(size,args[2])?
+        }
+        if event==10 {
+            while std.sys.Fs.exists("studio-$number.png")? { number+=1 }
+            if save_frame(size,"studio-$number.png")?!=0 { return 1 }
+            number+=1
+        }
+        Desktop.present()
+    }
+    0
+}
+
+test "studio controls clamp and reset" {
+    let s = Stage {}
+    control(mut s,1)
+    assert !s.playing
+    for _ in 0..20u64 { control(mut s,3); control(mut s,6) }
+    assert s.speed==4.0
+    assert s.rough== -0.75
+    control(mut s,9)
+    assert s.playing && s.speed==1.0
+}
+
+// Display progressively refined stills in small batches to keep SDL responsive.
+// Reuse the native CPU camera and studio lighting, not the GL approximations.
+fn proof_loop(w: World,s: Stage,mut number: u64) -> bool needs { Desktop, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let cam = camera(w,800,1,s.angle,s.pitch)
+    cam.right = scale(cam.right,1.0/s.zoom)
+    cam.up = scale(cam.up,1.0/s.zoom)
+    let rgb = std.bytes.Bytes.new()
+    rgb.resize(800*450*3,0)
+    let pixels = Vec.filled<V>(800*450,gray(0.0))
+    let pass: u64 = 0
+    let row: u64 = 0
+    loop {
+        if row==450 && pass<15 { pass+=1; row=0 }
+        if row<450 {
+            let ids: Vec<u64> = []
+            let end = std.num.min(row+24,450u64)
+            for y in row..end { ids.push(y) }
+            let sample = pass
+            let lines = std.tasks.par_map_dynamic(ids.view_of(),1) { y => proof_line(w,cam,y,sample) }
+            for i in 0..lines.len() {
+                for x in 0..800u64 {
+                    let k = (row+i)*800+x
+                    let sum = add(pixels[k],lines[i][x])
+                    pixels[k] = sum
+                    let c = scale(sum,s.light/(pass+1).to_f64())
+                    let bytes = rgb.slice_mut(k*3,k*3+3)
+                    bytes[0] = channel(c.x)
+                    bytes[1] = channel(c.y)
+                    bytes[2] = channel(c.z)
+                }
+            }
+            row=end
+        }
+        Desktop.proof(rgb,row,pass+1)
+        let event = Desktop.event(if row==450 && pass==15 { 1 } else { 0 })
+        if event<0 { return false }
+        if event==10 && (row==450 || pass>0) {
+            while std.sys.Fs.exists("studio-$number.png")? { number+=1 }
+            let path = "studio-$number.png"
+            let rows: Vec<Vec<u8>> = []
+            for y in 0..450u64 {
+                let line: Vec<u8> = [0]
+                line.push_bytes(rgb.view_range(y*2400,(y+1)*2400))
+                rows.push(move line)
+            }
+            std.sys.Fs.write_atomic(path,png(cam,rows))?
+            std.sys.Stdio.write_out("Saved $path\n")?
+            number+=1
+        }
+        if event==13 || event==1 { return true }
+    }
+}
+
+fn proof_line(w: World,cam: Camera,y: u64,pass: u64) -> Vec<V> {
+    let line: Vec<V> = []
+    for x in 0..cam.width {
+        let seed = 1+((x+cam.width*y)*13+pass*481891)%2147483646
+        let _ = rand(mut seed)
+        let _ = rand(mut seed)
+        let u = (x.to_f64()+rand(mut seed)-400.0)*0.72/800.0
+        let v0 = (225.0-y.to_f64()-rand(mut seed))*0.72/800.0
+        let d = unit(add(cam.forward,add(scale(cam.right,u),scale(cam.up,v0))))
+        line.push(radiance(w,cam,cam.eye,d,0,mut seed))
+    }
+    line
+}
