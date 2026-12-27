@@ -1,5 +1,5 @@
 // Build an optional desktop executable without adding SDL to the CLI or WASM.
-import {readFileSync,writeFileSync,mkdtempSync,rmSync,copyFileSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,rmSync,copyFileSync,renameSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -60,7 +60,7 @@ function shaders() {
 }
 
 try {
-  for(const name of ['geometry','png','studio','turntable','view','tests'])
+  for(const name of ['geometry','png','studio','path','glass','worn','sky','clean','turntable','view','tests'])
     copyFileSync(name+'.blood',join(cwd,name+'.blood'));
   const manifest=read('package.blood').trim().slice(0,-1);
   write('package.blood',manifest+`
@@ -87,7 +87,9 @@ try {
   blood('check');
   blood('test','--release');
   blood('build','--release','-o',join(cwd,'bloo3d-ray'));
-  copyFileSync(join(cwd,'bloo3d-ray'),resolve('bloo3d-ray'));
+  // A new file in place of the old one: macOS kills a program whose file was overwritten while it ran.
+  copyFileSync(join(cwd,'bloo3d-ray'),resolve('.bloo3d-ray.new'));
+  renameSync(resolve('.bloo3d-ray.new'),resolve('bloo3d-ray'));
 } finally {
   rmSync(cwd,{recursive:true,force:true});
 }

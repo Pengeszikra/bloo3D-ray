@@ -6,6 +6,8 @@ The editor is [Spider-Paint](https://github.com/Pengeszikra/Spider-Paint): fly t
 
 The chapters are above the text. ↑ ↓ (j k) a line, Space / PgDn / PgUp a page, g / G the top and the end, ← → (Tab, h l) the chapters, Esc, q or ? back to the view.
 
+**/render** (in the Enter box) makes a realistic picture of the view into Downloads: `/render my car 1920 256`. Add `--sun 30 70` (height and direction of the sun) or `--hdri FILE` for outdoor light, and `--worn 0.4` for scratches, dust and bare edges.
+
 [Open the keyboard map](#keys)
 
 ## Sections
@@ -23,7 +25,7 @@ The chapters are above the text. ↑ ↓ (j k) a line, Space / PgDn / PgUp a pag
 
 | Part | Language | Lines |
 | --- | --- | --- |
-| Ray tracer, scene loader, PNG, command line | Blood | 1 200 |
+| Ray and path tracer, scene loader, PNG, command line | Blood | 2 500 |
 | Window, OpenGL, glyphs | C and GLSL, called from Blood | 800 |
 | Scene, HUD drawing, files, MCP | JavaScript, run by Node | 2 100 |
 | The editor itself | JavaScript, from Spider-Paint | 33 600 |

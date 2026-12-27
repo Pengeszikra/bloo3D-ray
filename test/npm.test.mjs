@@ -23,6 +23,23 @@ test('PNG header, scanlines and repeatability',()=>{
   assert.deepEqual(png,render(JSON.stringify(scene),opts));
 });
 
+test('path tracing: another picture, repeatable, and the studio light can be set',()=>{
+  const opts={width:32,samples:2,path:true};
+  const png=render(scene,opts);
+  assert.equal(png.readUInt32BE(16),32);
+  assert.deepEqual(png,render(scene,opts));
+  assert.notDeepEqual(png,render(scene,{width:32,samples:2}));
+  assert.notDeepEqual(png,render(scene,{...opts,light:0}));
+  assert.notDeepEqual(png,render(scene,{...opts,sun:[30,70]}));
+  assert.notDeepEqual(png,render(scene,{...opts,raw:true}));
+  const lying=structuredClone(scene);
+  lying.objects[0].mesh.pos=[0,0,0, 0,0,1, 1,0,0];
+  assert.notDeepEqual(render(lying,opts),render(lying,{...opts,worn:1}));
+  assert.throws(()=>render(scene,{...opts,worn:2}),RangeError);
+  assert.throws(()=>render(scene,{...opts,sun:[95,0]}),RangeError);
+  assert.throws(()=>render(scene,{...opts,light:-1}),RangeError);
+});
+
 test('standalone view has the red startup spider and unchanged 3D colors',()=>{
   const html=view(Buffer.from(JSON.stringify(scene)));
   assert.ok(html.indexOf('id="startSpider"') < html.indexOf('id=mesh'));

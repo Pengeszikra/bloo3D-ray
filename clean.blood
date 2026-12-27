@@ -1,0 +1,121 @@
+namespace ray
+
+// The denoiser. Beside its colour every pixel keeps what the camera saw there:
+// paint, direction, place, and how much its paths disagreed. Pixels that look
+// at the same surface share their light, the noisy ones more than the sure ones.
+
+@derive(Copy)
+struct Shot { direct: V, light: V, paint: V, n: V, at: V, far: f64, doubt: f64 }
+
+// What one path notes down at the first surface it scatters on.
+@derive(Copy)
+struct Note { direct: V, paint: V, n: V, at: V, far: f64, seen: bool }
+fn blank() -> Note { Note { direct:gray(0.0),paint:gray(0.0),n:gray(0.0),at:gray(0.0),far:0.0,seen:false } }
+
+fn row_of(cam: Camera) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for y in 0..cam.height { rows.push(y) }
+    rows
+}
+// Part of the picture's own colour: light times paint.
+fn painted(c: V,by: V) -> V { v(c.x*by.x,c.y*by.y,c.z*by.z) }
+fn unpaint(c: V,by: V) -> V { v(c.x/greater(0.01,by.x),c.y/greater(0.01,by.y),c.z/greater(0.01,by.z)) }
+
+// One lone bright pixel is a rare path, not a thing in the scene.
+fn calm(shots: Vec<Vec<Shot>>,cam: Camera,y: u64) -> Vec<Shot> {
+    let out: Vec<Shot> = []
+    for x in 0..cam.width {
+        let q = shots[y][x]
+        let most = 0.0
+        let next = 0.0
+        for j in (if y>0 { y-1 } else { 0u64 })..std.num.min(y+2,cam.height) {
+            for i in (if x>0 { x-1 } else { 0u64 })..std.num.min(x+2,cam.width) {
+                if i==x && j==y { continue }
+                let l = luma(shots[j][i].light)
+                if l>most { next = most; most = l } else if l>next { next = l }
+            }
+        }
+        let l = luma(q.light)
+        if l>next*1.5 && l>0.0 && q.doubt>0.1*l*l {
+            let k = next*1.5/l
+            q.light = scale(q.light,k)
+            q.doubt = q.doubt*k*k
+        }
+        out.push(q)
+    }
+    out
+}
+
+// One pass over 5x5 pixels, `step` apart.
+fn share_light(shots: Vec<Vec<Shot>>,cam: Camera,y: u64,step: u64,pixel: f64) -> Vec<Shot> {
+    let weights = [0.375f64,0.25,0.0625]
+    let out: Vec<Shot> = []
+    for x in 0..cam.width {
+        let q = shots[y][x]
+        if q.far<=0.0 { out.push(q); continue }
+        // The doubt itself is noisy: take it from the neighbourhood.
+        let doubt = 0.0
+        let parts = 0.0
+        for j in (if y>0 { y-1 } else { 0u64 })..std.num.min(y+2,cam.height) {
+            for i in (if x>0 { x-1 } else { 0u64 })..std.num.min(x+2,cam.width) {
+                let k = if i==x && j==y { 4.0 } else if i==x || j==y { 2.0 } else { 1.0 }
+                doubt += shots[j][i].doubt*k
+                parts += k
+            }
+        }
+        let own = luma(q.light)
+        let width = 1.0/(3.0*std.f64.sqrt(doubt/parts)+1e-4)
+        let reach = 1.0/(q.far*pixel*(1.0+step.to_f64()))
+        let light = gray(0.0)
+        let all = 0.0
+        let left = 0.0
+        for b in 0..5u64 {
+            if y+b*step<2*step || y+b*step>=cam.height+2*step { continue }
+            let j = y+b*step-2*step
+            for a in 0..5u64 {
+                if x+a*step<2*step || x+a*step>=cam.width+2*step { continue }
+                let i = x+a*step-2*step
+                let p = shots[j][i]
+                if p.far<=0.0 { continue }
+                let k = weights[if a>2 { a-2 } else { 2-a }]*weights[if b>2 { b-2 } else { 2-b }]
+                if i!=x || j!=y {
+                    let same = dot(p.n,q.n)
+                    if same<=0.5 { continue }
+                    let c = sub(p.paint,q.paint)
+                    k = k*std.f64.exp(-(std.f64.abs(luma(p.light)-own)*width+std.f64.abs(dot(q.n,sub(p.at,q.at)))*reach+dot(c,c)*60.0+(1.0-same)*90.0))
+                }
+                light = add(light,scale(p.light,k))
+                left += p.doubt*k*k
+                all += k
+            }
+        }
+        q.light = scale(light,1.0/all)
+        q.doubt = left/(all*all)
+        out.push(q)
+    }
+    out
+}
+
+fn colours(shots: Vec<Vec<Shot>>) -> Vec<Vec<V>> {
+    let rows: Vec<Vec<V>> = []
+    for row in shots {
+        let line: Vec<V> = []
+        for q in row { line.push(add(q.direct,painted(q.light,q.paint))) }
+        rows.push(move line)
+    }
+    rows
+}
+
+// The whole picture, in linear light.
+fn picture(w: World,r: Rig,cam: Camera,raw: bool) -> Vec<Vec<V>> needs { std.tasks.Tasks } {
+    let rows = row_of(cam)
+    let shots = std.tasks.par_map_dynamic(rows.view_of(),1) { y => path_line(w,r,cam,y) }
+    if raw { return colours(shots) }
+    shots = std.tasks.par_map_dynamic(rows.view_of(),8) { y => calm(shots,cam,y) }
+    let pixel = largest(v(std.f64.abs(cam.right.x),std.f64.abs(cam.right.y),std.f64.abs(cam.right.z)))*0.72/cam.width.to_f64()
+    for i in 0..5u64 {
+        let step = 1u64<<i
+        shots = std.tasks.par_map_dynamic(rows.view_of(),8) { y => share_light(shots,cam,y,step,pixel) }
+    }
+    colours(shots)
+}

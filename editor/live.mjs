@@ -39,6 +39,7 @@ const OWN = [
   ['command', 'Run one command of the Enter box, as the user would type it: /load NAME, /new, /fit, /bg sky, /fog 2k, /mat NAME, /go PLACE ...', schema({ line: string('the command') }, ['line'])],
   ['camera', 'Put the camera at `eye`, looking by `yaw` and `pitch` (degrees; 0, 0 looks along -z, positive yaw turns right, positive pitch looks down), or along `look_at`.', schema({ eye: vector('where the camera stands'), look_at: vector('the point it looks at'), yaw: { type: 'number' }, pitch: { type: 'number' } }, ['eye'])],
   ['render', 'A PNG of the view. With hud: true the whole window as the user sees it.', schema({ hud: { type: 'boolean' } }), true],
+  ['photo', 'Render the view realistically with the path tracer (light between surfaces, glowing materials as lamps, soft shadows) and write it to Downloads as a PNG. Takes from seconds to minutes; answers when it is done.', schema({ name: string('the file name, without extension'), width: { type: 'integer', minimum: 16, maximum: 8192, description: '16:9 picture, 1280 unless given' }, samples: { type: 'integer', minimum: 1, maximum: 65536, description: 'light paths a pixel, 64 unless given: 4 times as many halve the noise' }, light: { type: 'number', minimum: 0, maximum: 100, description: 'the strength of the studio light, 1 unless given; near 0 only what glows gives light' }, sun: { type: 'object', description: 'open sky in place of the studio', properties: { height: { type: 'number', minimum: -5, maximum: 90, description: 'degrees above the horizon: 3 is sunset, -4 dusk' }, direction: { type: 'number', description: 'degrees, 0 is +z, 90 is +x' } }, required: ['height'], additionalProperties: false }, hdri: string('absolute path of a Radiance .hdr picture all round, in place of the studio'), turn: { type: 'number', description: 'degrees to turn the hdri picture' }, worn: { type: 'number', minimum: 0, maximum: 1, description: 'how used things look: bare metal edges, scratches, dust; 0 (new) unless given. A material can say it itself with wear, scratch and dust' }, raw: { type: 'boolean', description: 'without the denoiser' } })],
   ['area', 'Load a real place (terrain, roads and buildings from OpenStreetMap and Copernicus DEM) into the scene, in metres. The place name goes to those services.', schema({ place: string('the place, and optionally its size, as after /area') }, ['place'])],
   ['open', 'Open a .3draft file in place of the current scene. Unsaved changes are lost unless undone.', schema({ path: string('an absolute path') }, ['path'])],
   ['save', 'Save the scene as the /save command does: into Downloads as NAME.3draft, and into the /load list.', schema({ name: string('the name, without extension') })],
@@ -118,6 +119,10 @@ export class Live {
       }
       this.api.camera({ eye: a.eye, yaw, pitch })
       return this.api.state
+    }
+    if (name === 'photo') {
+      const { photograph } = await import('./photo.mjs')
+      return photograph({ page: this.page, renderer: this.renderer, name: a.name, width: a.width, samples: a.samples, light: a.light, sun: a.sun && [a.sun.height, a.sun.direction ?? 0], hdri: a.hdri, turn: a.turn, worn: a.worn, raw: a.raw })
     }
     if (name === 'render') {
       const seen = this.renderer.drawn

@@ -1,0 +1,516 @@
+namespace ray
+
+// The path tracer. Light travels as it does in a room: surfaces light each
+// other, glowing faces are lamps, and roughness is the GGX microfacet model.
+// Each bounce looks for light in two ways, towards the lamps and along the
+// reflection, and weighs them by how likely each was (multiple importance).
+
+fn pi() -> f64 { 3.141592653589793 }
+fn luma(c: V) -> f64 { 0.2126*c.x+0.7152*c.y+0.0722*c.z }
+fn glow(m: Surface) -> V { scale(m.color,m.emit*5.0) }
+
+// SplitMix64. Every pixel sample gets its own stream.
+@overflow(wrap)
+fn scramble(x: u64) -> u64 {
+    let z = x+11400714819323198485u64
+    z = (z^(z>>30))*13787848793156543929u64
+    z = (z^(z>>27))*10723151780598845931u64
+    z^(z>>31)
+}
+@overflow(wrap)
+fn draw(mut s: u64) -> f64 {
+    s = s+11400714819323198485u64
+    (scramble(s)>>11).to_f64()/9007199254740992.0
+}
+
+// Any orthonormal frame around n (Duff et al.).
+@derive(Copy)
+struct Frame { x: V, y: V, z: V }
+fn frame(n: V) -> Frame {
+    let s = if n.z<0.0 { -1.0 } else { 1.0 }
+    let a = -1.0/(s+n.z)
+    let b = n.x*n.y*a
+    Frame { x:v(1.0+s*n.x*n.x*a,s*b,-s*n.x),y:v(b,s+n.y*n.y*a,-n.y),z:n }
+}
+fn local(f: Frame,d: V) -> V { v(dot(d,f.x),dot(d,f.y),dot(d,f.z)) }
+fn world(f: Frame,d: V) -> V { add(scale(f.x,d.x),add(scale(f.y,d.y),scale(f.z,d.z))) }
+
+// Everything the light needs that does not change from ray to ray.
+struct Rig {
+    light: f64, sky: Sky, lamps: Vec<u64>, lamp_cdf: Vec<f64>,
+    gloss: Vec<f64>, skin: Vec<f64>, under: Vec<f64>,
+    floor: bool, floor_y: f64, center: V, span: f64, eps: f64
+}
+
+fn rig(w: World,light: f64,move sky: Sky) -> Rig {
+    let root = w.nodes[0]
+    let span = largest(sub(root.hi,root.lo))
+    let r = Rig { light,sky:move sky,lamps:[],lamp_cdf:[],gloss:[],skin:[],under:[],floor:true,
+        floor_y:root.lo.y-span*0.0005,center:mix(root.lo,root.hi,0.5),span,eps:span*0.000002 }
+    let sum = 0.0
+    for i in 0..w.tris.len() {
+        let t = w.tris[i]
+        let e = luma(glow(w.paints[t.mat]))
+        if e<=0.0 { continue }
+        let c = cross(t.e,t.f)
+        sum += e*0.5*std.f64.sqrt(dot(c,c))
+        r.lamps.push(i)
+        r.lamp_cdf.push(sum)
+    }
+    gloss_tables(mut r)
+    r
+}
+
+// ---- Surfaces: GGX reflection over a diffuse base.
+fn schlick(f0: V,c: f64) -> V {
+    let k = 1.0-sat(c)
+    mix(f0,gray(1.0),k*k*k*k*k)
+}
+fn mixed(a: f64,b: f64,t: f64) -> f64 { a*(1.0-t)+b*t }
+fn width_of(rough: f64) -> f64 { greater(0.001,rough*rough) }
+
+// A visible microfacet normal around z (Dupuy and Benyoub).
+fn facet(o: V,a: f64,u1: f64,u2: f64) -> V {
+    let s = unit(v(o.x*a,o.y*a,o.z))
+    let phi = 2.0*pi()*u1
+    let z = (1.0-u2)*(1.0+s.z)-s.z
+    let r = std.f64.sqrt(sat(1.0-z*z))
+    unit(v((r*std.f64.cos(phi)+s.x)*a,(r*std.f64.sin(phi)+s.y)*a,greater(1e-9,z+s.z)))
+}
+fn slope(a: f64,c: f64) -> f64 { std.f64.sqrt(a*a+(1.0-a*a)*c*c) }
+
+// What a glossy surface gives back in all directions together, by roughness
+// (16 rows) and viewing angle (32 columns):
+//   gloss  a perfect mirror colour, one microfacet bounce. The rest is light
+//          that bounces on; `respond` puts it back, or rough metal is too dark.
+//   skin   the clear skin over a diffuse base; what it lets through lights the base.
+//   under  the part the skin lets through on average, one number for a row.
+fn gloss_tables(mut r: Rig) {
+    for i in 0..16u64 {
+        let a = width_of(i.to_f64()/15.0)
+        let through = 0.0
+        for j in 0..32u64 {
+            let c = greater(0.01,j.to_f64()/31.0)
+            let o = v(std.f64.sqrt(1.0-c*c),0.0,c)
+            let all = 0.0
+            let edge = 0.0
+            for k in 0..256u64 {
+                let h = facet(o,a,((k%16).to_f64()+0.5)/16.0,((k/16).to_f64()+0.5)/16.0)
+                let l = sub(scale(h,2.0*dot(o,h)),o)
+                if l.z<=0.0 { continue }
+                let g = l.z*(o.z+slope(a,o.z))/(l.z*slope(a,o.z)+o.z*slope(a,l.z))
+                all += g/256.0
+                edge += g/256.0*schlick(gray(0.0),dot(o,h)).x
+            }
+            all = std.f64.clamp(all,0.05,1.0)
+            let skin = (0.04*(all-edge)+edge)*(1.0+0.04*(1.0/all-1.0))
+            r.gloss.push(all)
+            r.skin.push(skin)
+            through += (1.0-skin)*c*(if j==0 || j==31 { 1.0 } else { 2.0 })/31.0
+        }
+        r.under.push(through)
+    }
+}
+fn blend(table: Vec<f64>,rough: f64,c: f64) -> f64 {
+    let y = rough*15.0
+    let x = sat(c)*31.0
+    let i = std.num.min(y.to_u64(),14u64)
+    let j = std.num.min(x.to_u64(),30u64)
+    let s = x-j.to_f64()
+    let t = y-i.to_f64()
+    let k = i*32+j
+    (table[k]*(1.0-s)+table[k+1]*s)*(1.0-t)+(table[k+32]*(1.0-s)+table[k+33]*s)*t
+}
+
+// Metal below 0 marks plain chalk, without a skin: the ground of a photograph.
+// How often a sample follows the reflection rather than the diffuse base.
+fn shine(m: Surface,c: f64) -> f64 {
+    if m.metal<0.0 { return 0.0 }
+    let f = luma(schlick(mix(gray(0.04),m.color,m.metal),c))
+    let base = luma(m.color)*(1.0-m.metal)*m.alpha
+    std.f64.clamp(f/greater(1e-6,f+base),0.1,1.0)
+}
+
+@derive(Copy)
+struct Response { f: V, pdf: f64 }
+// Reflected light times the cosine, and the chance `bounce` picks l.
+// o and l are in the frame of the normal.
+fn respond(r: Rig,m: Surface,o: V,l: V) -> Response {
+    if l.z<=0.0 || o.z<=0.0 { return Response { f:gray(0.0),pdf:0.0 } }
+    if m.metal<0.0 { return Response { f:scale(m.color,l.z/pi()),pdf:l.z/pi() } }
+    let a = width_of(m.rough)
+    let h = unit(add(o,l))
+    let q = h.z*h.z*(a*a-1.0)+1.0
+    let spread = a*a/(pi()*q*q)
+    let so = slope(a,o.z)
+    let f0 = mix(gray(0.04),m.color,m.metal)
+    let regain = 1.0/blend(r.gloss,m.rough,o.z)-1.0
+    let mirror = scale(schlick(f0,dot(o,h)),spread*0.5*l.z/(l.z*so+o.z*slope(a,l.z)))
+    mirror = mul(mirror,add(gray(1.0),scale(f0,regain)))
+    // Light passes the skin on its way in and out.
+    let base = gray(0.0)
+    if m.metal<1.0 {
+        let y = m.rough*15.0
+        let i = std.num.min(y.to_u64(),14u64)
+        let under = mixed(r.under[i],r.under[i+1],y-i.to_f64())
+        let into = (1.0-blend(r.skin,m.rough,o.z))*(1.0-blend(r.skin,m.rough,l.z))/under
+        base = scale(m.color,(1.0-m.metal)*m.alpha*into*l.z/pi())
+    }
+    let p = shine(m,o.z)
+    Response { f:add(mirror,base),pdf:p*spread*0.5/(o.z+so)+(1.0-p)*l.z/pi() }
+}
+fn bounce(m: Surface,o: V,mut s: u64) -> V {
+    let which = draw(mut s)
+    let u1 = draw(mut s)
+    let u2 = draw(mut s)
+    if which<shine(m,o.z) {
+        let h = facet(o,width_of(m.rough),u1,u2)
+        return sub(scale(h,2.0*dot(o,h)),o)
+    }
+    let q = std.f64.sqrt(u2)
+    v(q*std.f64.cos(2.0*pi()*u1),q*std.f64.sin(2.0*pi()*u1),std.f64.sqrt(1.0-u2))
+}
+
+// A veil (steam, gauze): part of the light goes straight on, tinted by the paint.
+fn passing(m: Surface,c: f64) -> f64 {
+    if m.alpha<=0.0 { return 1.0 }
+    if m.alpha>=1.0 { return 0.0 }
+    (1.0-m.alpha)*(1.0-luma(schlick(mix(gray(0.04),m.color,m.metal),c)))
+}
+fn tint(m: Surface) -> V { if m.alpha<=0.0 { gray(1.0) } else { mix(gray(1.0),m.color,m.alpha) } }
+
+// What reaches p along l from `limit` away.
+fn clear(w: World,r: Rig,p: V,l: V,limit: f64,within: bool) -> V {
+    let h = trace(w,p,l,limit,true)
+    if h.index==w.tris.len() { return gray(1.0) }
+    if w.paints[w.tris[h.index].mat].alpha>=1.0 { return gray(0.0) }
+    // Through glass bodies light is taken to go straight on here: what they
+    // bend together into bright spots (caustics) is not found.
+    let left = gray(1.0)
+    let from = p
+    let rest = limit
+    let inside = within
+    for _ in 0..32u64 {
+        h = trace(w,from,l,rest,false)
+        if h.index==w.tris.len() { return left }
+        let t = w.tris[h.index]
+        let m = w.paints[t.mat]
+        let c = std.f64.abs(dot(t.n,l))
+        if m.alpha>=1.0 { return gray(0.0) }
+        if is_glass(m) {
+            let leaving = inside
+            if t.solid==0.0 {
+                left = scale(mul(left,pane_stain(m,c)),(1.0-pane_mirror(m,c))*(1.0-cloudy(m)))
+            } else {
+                left = scale(left,(1.0-fresnel(c,1.0/m.ior))*(if leaving { 1.0 } else { 1.0-cloudy(m) }))
+                if leaving { left = mul(left,fade(murk(m,t.solid),h.dist+r.eps)) }
+                inside = !inside
+            }
+        } else { left = scale(mul(left,tint(m)),passing(m,c)) }
+        if largest(left)<=0.0001 { return gray(0.0) }
+        from = add(from,scale(l,h.dist+r.eps))
+        rest -= h.dist+r.eps
+        if rest<=0.0 { return left }
+    }
+    gray(0.0)
+}
+
+fn looks() -> u64 { 8 }
+// How often a point of a lamp of glow e is among the looks, per solid angle.
+fn lamp_pdf(r: Rig,e: V,d2: f64,c: f64) -> f64 { looks().to_f64()*luma(e)/r.lamp_cdf[r.lamp_cdf.len()-1]*d2/c }
+fn heuristic(a: f64,b: f64) -> f64 {
+    if a<=0.0 { return 0.0 }
+    let q = b/a
+    1.0/(1.0+q*q)
+}
+// The one shortcut: a rare, very bright indirect sample is cut, or it would
+// stay as a white dot.
+fn tame(c: V,depth: u64) -> V {
+    let m = largest(c)
+    let most = if depth==0 { 200.0 } else { 25.0 }
+    if m<=most { c } else { scale(c,most/m) }
+}
+
+// `turn` spreads the first look at the lights evenly over a pixel's paths.
+fn follow(w: World,r: Rig,start: V,aim: V,turn: f64,mut note: Note,mut s: u64) -> V {
+    let o = start
+    let d = aim
+    let out = gray(0.0)
+    let carry = gray(1.0)
+    let depth: u64 = 0
+    // The chance of the last bounce, and the way made since; 0 straight from the camera.
+    let chance: f64 = 0.0
+    let far: f64 = 0.0
+    // After a mirror-like bounce on glass only the path itself can find the light.
+    let sure = false
+    // The glass the path is in, if any, and how it dims there.
+    let inside = false
+    let dim = gray(0.0)
+    for _ in 0..64u64 {
+        let h = trace(w,o,d,1e29,false)
+        let down = if r.floor && d.y< -1e-9 && o.y>r.floor_y { (r.floor_y-o.y)/d.y } else { 1e30 }
+        let hit = h.index<w.tris.len() && h.dist<down
+        if !hit && down>=1e30 {
+            if chance<=0.0 && !sure {
+                let c = tame(mul(carry,scale(scenery(r.sky,d),r.light)),0)
+                if !note.seen { note.direct = add(note.direct,c) }
+                return add(out,c)
+            }
+            let c = scale(mul(carry,sky(r.sky,d)),r.light*(if sure { 1.0 } else { heuristic(chance,sky_pdf(r.sky,d)) }))
+            return add(out,tame(c,if depth>0 { depth-1 } else { 0u64 }))
+        }
+        let m = Surface { color:v(0.05,0.06,0.075),metal:0.0,rough:0.38,alpha:1.0,emit:0.0,ior:1.5,wear:0.0,scratch:0.0,dust:0.0 }
+        let g = v(0.0,1.0,0.0)
+        let n = g
+        let dist = lesser(down,h.dist)
+        let p = add(o,scale(d,dist))
+        let above = p
+        if hit {
+            let t = w.tris[h.index]
+            m = w.paints[t.mat]
+            if m.emit>0.0 {
+                let e = mul(carry,glow(m))
+                if chance>0.0 && !sure {
+                    let path = far+dist
+                    let p_lamp = lamp_pdf(r,glow(m),path*path,greater(1e-9,std.f64.abs(dot(t.n,d))))
+                    e = tame(scale(e,heuristic(chance,p_lamp)),depth-1)
+                } else if depth>0 { e = tame(e,depth-1) }
+                if chance<=0.0 && !note.seen { note.direct = add(note.direct,e) }
+                out = add(out,e)
+            }
+            if inside { carry = mul(carry,fade(dim,dist)) }
+            if is_glass(m) {
+                let c = std.f64.abs(dot(t.n,d))
+                let toward = if dot(t.n,d)>0.0 { scale(t.n,-1.0) } else { t.n }
+                // By turns, not by the normal: models have faces turned the wrong way.
+                let leaving = inside && t.solid!=0.0
+                if leaving || draw(mut s)>=cloudy(m) {
+                    // To the denoiser glass is one surface, wherever the path goes on.
+                    if !note.seen { note = Note { direct:note.direct,paint:gray(1.0),n:t.n,at:p,far:far+dist,seen:true } }
+                    let a = 1.0-h.u-h.bary
+                    let n = unit(add(scale(t.na,a),add(scale(t.nb,h.u),scale(t.nc,h.bary))))
+                    if dot(n,d)>0.0 { n = scale(n,-1.0) }
+                    if dot(n,toward)<0.2 { n = toward }
+                    if m.rough>0.02 {
+                        let f = frame(n)
+                        let o = local(f,scale(d,-1.0))
+                        if o.z>0.001 { n = world(f,facet(o,width_of(m.rough),draw(mut s),draw(mut s))) }
+                    }
+                    let k = lesser(1.0,-dot(n,d))
+                    if k<=0.0 { n = toward; k = c }
+                    let ratio = if leaving { m.ior } else { 1.0/m.ior }
+                    let back = if t.solid==0.0 { pane_mirror(m,k) } else { fresnel(k,ratio) }
+                    if draw(mut s)<back {
+                        d = unit(add(d,scale(n,2.0*k)))
+                        if dot(d,toward)<=0.0 { d = sub(d,scale(toward,2.0*dot(d,toward))) }
+                        o = add(p,scale(toward,r.eps))
+                        sure = true
+                    } else {
+                        if t.solid==0.0 { carry = mul(carry,pane_stain(m,c)) } else {
+                            d = bend(d,n,k,ratio)
+                            if dot(d,toward)>=0.0 { d = sub(d,scale(toward,2.0*dot(d,toward)+1e-6)) }
+                            inside = !leaving
+                            dim = murk(m,t.solid)
+                        }
+                        o = sub(p,scale(toward,r.eps))
+                    }
+                    far += dist
+                    depth += if sure && depth==0 { 1 } else { 0 }
+                    if largest(carry)<0.001 { return out }
+                    continue
+                }
+                m.alpha = 1.0
+            }
+            let through = passing(m,std.f64.abs(dot(t.n,d)))
+            if through>0.0 {
+                // A pane is one surface to the denoiser, whether the path went through or not.
+                if !note.seen && m.alpha>0.0 { note = Note { direct:note.direct,paint:gray(1.0),n:t.n,at:p,far:far+dist,seen:true } }
+                if draw(mut s)<through {
+                    carry = mul(carry,tint(m))
+                    o = add(p,scale(d,r.eps))
+                    far += dist+r.eps
+                    continue
+                }
+                carry = scale(carry,1.0/(1.0-through))
+            }
+            let side = if dot(t.n,d)>0.0 { -1.0 } else { 1.0 }
+            g = scale(t.n,side)
+            let a = 1.0-h.u-h.bary
+            n = scale(unit(add(scale(t.na,a),add(scale(t.nb,h.u),scale(t.nc,h.bary)))),side)
+            // On a smooth surface made of flat faces, start from the curve they
+            // stand for, so the shadow edge does not show the faces (Hanika).
+            let lift = gray(0.0)
+            for c in [(t.a,t.na,a),(add(t.a,t.e),t.nb,h.u),(add(t.a,t.f),t.nc,h.bary)] {
+                let k = lesser(0.0,side*dot(sub(p,c.0),c.1))
+                lift = add(lift,scale(c.1,-k*side*c.2))
+            }
+            above = add(p,add(lift,scale(g,r.eps)))
+            if m.wear>0.0 || m.scratch>0.0 || m.dust>0.0 {
+                let k = used(w,m,t,p,n)
+                m = k.m
+                n = k.n
+            }
+        } else {
+            let away = scale(sub(p,r.center),1.0/r.span)
+            let flat = away.x*away.x+away.z*away.z
+            if r.sky.kind==in_photo() {
+                // Chalk that looks like the photograph in open light, so shadows can fall on it.
+                let c = scenery(r.sky,d)
+                let e = r.sky.even
+                m = Surface { color:scale(v(c.x/greater(1e-9,e.x),c.y/greater(1e-9,e.y),c.z/greater(1e-9,e.z)),pi()),
+                    metal:-1.0,rough:1.0,alpha:1.0,emit:0.0,ior:1.5,wear:0.0,scratch:0.0,dust:0.0 }
+            } else {
+                // The studio floor fades into the walls, open ground into the haze.
+                let k = if r.sky.kind==in_studio() { std.f64.exp(-0.9*flat) } else { std.f64.exp(-std.f64.sqrt(flat)/300.0) }
+                let there = if r.sky.kind==in_studio() { backdrop(gray(0.0)) } else {
+                    m = Surface { color:v(0.23,0.215,0.19),metal:0.0,rough:0.85,alpha:1.0,emit:0.0,ior:1.5,wear:0.0,scratch:0.0,dust:0.0 }
+                    scenery(r.sky,unit(v(d.x,0.004,d.z)))
+                }
+                let c = mul(carry,scale(there,(1.0-k)*r.light))
+                if chance<=0.0 && !note.seen { note.direct = add(note.direct,c) }
+                out = add(out,c)
+                carry = scale(carry,k)
+                if k<0.004 { return out }
+            }
+            above = add(p,scale(g,r.eps))
+        }
+        if dot(n,d)>= -0.0001 { n = g }
+        let f = frame(n)
+        let view = local(f,scale(d,-1.0))
+        if !note.seen {
+            note.seen = true
+            note.paint = add(m.color,gray(0.04))
+            note.n = n
+            note.at = p
+            note.far = far+dist
+        }
+
+        // Towards the studio's light.
+        if r.light>0.0 {
+            let l = toward_sky(r.sky,if depth==0 { turn } else { draw(mut s) },mut s)
+            let q = respond(r,m,view,local(f,l))
+            let pl = sky_pdf(r.sky,l)
+            if q.pdf>0.0 && pl>0.0 && dot(l,g)>0.0 {
+                let seen = clear(w,r,above,l,1e29,inside)
+                if largest(seen)>0.0 {
+                    let c = mul(mul(carry,seen),mul(q.f,sky(r.sky,l)))
+                    out = add(out,tame(scale(c,r.light*heuristic(pl,q.pdf)/pl),depth))
+                }
+            }
+        }
+        // Towards a glowing face: of eight points the one that gives most here is the likeliest to be asked.
+        if r.lamps.len()>0 {
+            let sum = 0.0
+            let best = gray(0.0)
+            let way = gray(0.0)
+            let len = 0.0
+            let go = if depth==0 { turn } else { draw(mut s) }
+            for _ in 0..looks() {
+                go += 1.0/looks().to_f64()
+                if go>=1.0 { go -= 1.0 }
+                let t = w.tris[r.lamps[pick(r.lamp_cdf,go)]]
+                let u = std.f64.sqrt(draw(mut s))
+                let x = draw(mut s)
+                let to = sub(add(t.a,add(scale(t.e,u*(1.0-x)),scale(t.f,u*x))),above)
+                let l = unit(to)
+                if dot(l,g)<=0.0 { continue }
+                let c = std.f64.abs(dot(l,t.n))
+                if c<=1e-6 { continue }
+                let q = respond(r,m,view,local(f,l))
+                if q.pdf<=0.0 { continue }
+                let e = glow(w.paints[t.mat])
+                let d2 = dot(to,to)
+                let pl = lamp_pdf(r,e,d2,c)
+                let give = scale(mul(q.f,e),heuristic(pl,q.pdf)/pl)
+                let k = luma(give)
+                if k<=0.0 { continue }
+                sum += k
+                if draw(mut s)*sum<k { best = scale(give,1.0/k); way = l; len = std.f64.sqrt(d2) }
+            }
+            if sum>0.0 {
+                let seen = clear(w,r,above,way,len-greater(2.0*r.eps,len*1e-6),inside)
+                out = add(out,tame(scale(mul(mul(carry,seen),best),sum),depth))
+            }
+        }
+
+        let l = bounce(m,view,mut s)
+        let q = respond(r,m,view,l)
+        if q.pdf<=0.0 { return out }
+        d = unit(world(f,l))
+        if dot(d,g)<=0.0 { return out }
+        carry = mul(carry,scale(q.f,1.0/q.pdf))
+        chance = q.pdf
+        sure = false
+        far = 0.0
+        o = above
+        depth += 1
+        if depth>3 {
+            let keep = lesser(0.95,largest(carry))
+            if draw(mut s)>=keep { return out }
+            carry = scale(carry,1.0/keep)
+        }
+    }
+    out
+}
+
+// The mean of cam.samples paths for each pixel of a row, and what they saw first.
+fn path_line(w: World,r: Rig,cam: Camera,y: u64) -> Vec<Shot> {
+    let line: Vec<Shot> = []
+    let step = 0.72/cam.width.to_f64()
+    let part = 1.0/cam.samples.to_f64()
+    for x in 0..cam.width {
+        let s = scramble(y*cam.width+x+1)
+        let q = Shot { direct:gray(0.0),light:gray(0.0),paint:gray(0.0),n:gray(0.0),at:gray(0.0),far:0.0,doubt:0.0 }
+        let square: f64 = 0.0
+        let hits: f64 = 0.0
+        let turn = draw(mut s)
+        let across = draw(mut s)
+        let down = draw(mut s)
+        for _ in 0..cam.samples {
+            turn += 0.4142135623730951
+            if turn>=1.0 { turn -= 1.0 }
+            across += part
+            down += 0.6180339887498949
+            let u = (x.to_f64()+across-std.f64.floor(across)-0.5*cam.width.to_f64())*step
+            let h = (0.5*cam.height.to_f64()-y.to_f64()-down+std.f64.floor(down))*step
+            let d = unit(add(cam.forward,add(scale(cam.right,u),scale(cam.up,h))))
+            let note = blank()
+            let c = follow(w,r,cam.eye,d,turn,mut note,mut s)
+            let light = sub(c,note.direct)
+            q.direct = add(q.direct,scale(note.direct,part))
+            q.light = add(q.light,scale(light,part))
+            square += luma(light)*luma(light)*part
+            if note.seen {
+                hits += 1.0
+                q.paint = add(q.paint,scale(note.paint,part))
+                q.n = add(q.n,if dot(q.n,note.n)<0.0 { scale(note.n,-1.0) } else { note.n })
+                q.at = add(q.at,note.at)
+                q.far += note.far
+            }
+        }
+        if hits>0.0 {
+            q.n = unit(q.n)
+            q.at = scale(q.at,1.0/hits)
+            q.far = q.far/hits
+            let k = greater(0.01,luma(q.paint))
+            let mean = luma(q.light)
+            q.doubt = if cam.samples<2 { mean*mean/(k*k) } else { greater(0.0,square-mean*mean)/(k*k*(cam.samples-1).to_f64()) }
+            // Kept apart from the paint; `painted` puts it back.
+            q.light = unpaint(q.light,q.paint)
+            q.paint = high(q.paint,gray(0.01))
+        }
+        line.push(q)
+    }
+    line
+}
+
+// A camera at `eye` looking at `at`, `fov` degrees wide.
+fn camera_at(w: World,eye: V,at: V,fov: f64,width: u64,samples: u64) -> Camera {
+    let root = w.nodes[0]
+    let forward = unit(sub(at,eye))
+    let right = cross(forward,v(0.0,1.0,0.0))
+    right = if dot(right,right)<1e-12 { v(1.0,0.0,0.0) } else { unit(right) }
+    let k = std.f64.sin(fov*0.00872664626)/std.f64.cos(fov*0.00872664626)/0.36
+    Camera { eye,forward,right:scale(right,k),up:scale(cross(right,forward),k),
+        floor_y:root.lo.y,span:largest(sub(root.hi,root.lo)),width,height:width*9/16,samples }
+}

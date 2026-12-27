@@ -20,6 +20,7 @@ const { Painter, marks, page: drawPage, fade } = await import('./paint.mjs')
 const { Renderer } = await import('./scene.mjs')
 const { Page } = await import('./page.mjs')
 const { listen } = await import('./live.mjs')
+const { photograph, asked } = await import('./photo.mjs')
 
 const raw = join(tmpdir(), `bloo3d-${process.pid}.rgb`)
 const win = spawn(process.env.BLOO3D_BINARY || fileURLToPath(new URL('../bloo3d-ray', import.meta.url)), ['--paint'], {
@@ -42,6 +43,12 @@ const ready = page.open(painter, renderer).then(async () => {
   if (args[0]) await page.openFile(resolve(args[0]))
   while (!page.api.idle) await new Promise((r) => setTimeout(r, 30))
   page.keep()
+  page.api.photo = (text) => {
+    let wish
+    try { wish = asked(text) } catch (e) { return page.api.toast('err', `render: ${e.message}`) }
+    photograph({ page, renderer, ...wish }).then((p) => page.api.toast('ok', `Downloads / ${p.file} (${p.seconds} s)`), (e) => page.api.toast('err', `render: ${e.message}`))
+    return 'rendering: go on working, a note comes when it is in Downloads'
+  }
   live = await listen({ page, renderer, shot })
 })
 ready.catch((err) => (console.error(err.message), win.kill(), process.exit(1)))

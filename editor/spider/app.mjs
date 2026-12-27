@@ -16825,6 +16825,7 @@ const { createGpu, createGl } = globalThis.__bridge;
       for (const k of ['9', 'h', 'j']) delete KEYMAP[k];
       materials = materials.filter((m) => !m.url && !m.procedural);
       syncPalette();
+      FIND_CMDS.push({ names: ['render', 'photo'], hint: 'a realistic picture from here into Downloads: /render my car 1920 256 (name, width, paths a pixel), then --sun 30 70 (height, direction), --hdri FILE, --light 0.5, --worn 0.5 (scratches, dust, bare edges); all optional', free: true, bare: 'render this view (1280 wide, 64 paths a pixel)', run: (a) => globalThis.__native.photo?.(a) });
     }
     globalThis.__native = {
       get scene() { return sceneFile(nameEl.value.trim() || 'scene', { plain: true }); },

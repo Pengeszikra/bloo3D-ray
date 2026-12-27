@@ -39,7 +39,7 @@ function spans(floats, from, to, clear, out) {
 const FANS = []
 const fan = (n) => (FANS[n] ??= Array.from({ length: Math.max(0, n - 2) }, (_, j) => [0, j + 1, j + 2]))
 // A flat quad whose corners all turn the same way is a fan; the engine cuts everything else.
-function cut(v, positions) {
+export function cut(v, positions) {
   if (v.length < 4) return fan(v.length)
   if (v.length === 4) {
     const [a, b, c, d] = [positions[v[0]], positions[v[1]], positions[v[2]], positions[v[3]]]

@@ -189,6 +189,30 @@ test('an event that fails is reported and the next one still arrives', () => {
   assert.equal(globalThis.__domErrors.splice(before).length, 1)
   assert.deepEqual([page.mouse.x, page.mouse.y], [310, 320])
 })
+test('/render hands over what is on screen, with the window\'s camera', async () => {
+  const { drawn, lens, asked, photograph } = await import('../editor/photo.mjs')
+  assert.deepEqual(asked('my car 1920 256'), { name: 'my car', width: 1920, samples: 256 })
+  assert.deepEqual(asked('car 2'), { name: 'car', width: 2 })
+  assert.deepEqual(asked('800'), { name: '', width: 800 })
+  assert.deepEqual(asked(''), { name: '' })
+  assert.deepEqual(asked('car 800 --sun -3 70 --light 0.5 --worn 0.4 --raw'), { name: 'car', width: 800, sun: [-3, 70], light: 0.5, worn: 0.4, raw: true })
+  assert.deepEqual(asked('--hdri ~/some place.hdr --turn 90'), { name: '', hdri: '~/some place.hdr', turn: 90 })
+  assert.throws(() => asked('car --sun 3'), /--sun/)
+  const face = { positions: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], faces: [{ v: [0, 1, 2], mat: 'tin' }] }
+  const [tin] = drawn({ palette: { tin: { color: '#888888', metal: 1, wear: 0.7, dust: 0, ior: 1.4 } }, parts: [face] }).palette
+  assert.deepEqual([tin.wear, tin.dust, tin.ior, 'scratch' in tin], [0.7, 0, 1.4, false])
+  assert.throws(() => asked('car --moon'), /--moon/)
+  const scene = drawn({ palette: { lamp: { color: '#ff8800', emit: 3 } }, parts: [{ positions: [[0, 0, 0], [2, 0, 0], [2, 2, 0], [1, 0.5, 0], [0, 2, 0]], faces: [{ v: [0, 1, 2, 3, 4], mat: 'lamp' }, { v: [0, 1, 2], color: '#112233' }] }] })
+  const [{ mesh }] = scene.objects
+  assert.deepEqual(mesh.faceMats, [0, 3, 1, 1])
+  assert.equal(mesh.faces.length, 4)
+  assert.deepEqual(scene.palette.map((p) => [p.color, p.emit]), [['#ff8800', 3], ['#112233', 0]])
+  assert.deepEqual(lens({ eye: [1, 2, 3], f: [0, 0, -1], k: 800 }, 1600, 900).map((x) => Math.round(x)), [1, 2, 3, 1, 2, 2, 90])
+  await assert.rejects(photograph({ page, renderer, width: 4 }), /width/)
+  await assert.rejects(photograph({ page, renderer, sun: [95, 0] }), /height/)
+  await assert.rejects(photograph({ page, renderer, hdri: '/nowhere.hdr' }), /no such file/)
+  assert.ok((await live.tools()).some((t) => t.name === 'photo'))
+})
 test('the help opens with this program, and keys scroll it', async () => {
   await escape()
   await press('?', 56, 1)

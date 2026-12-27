@@ -1,0 +1,257 @@
+namespace ray
+
+// What use leaves on things: edges rubbed bare, scratches, and dust on what
+// looks up and in the inner corners. All of it comes from the place on the
+// surface, without pictures. Sizes are for models where one unit is a metre.
+
+fn reach() -> f64 { 0.03 }
+
+// Smooth noise 0..1 of about one bump a unit, and three sizes of it together.
+fn hash(x: i64,y: i64,z: i64) -> f64 {
+    (scramble(scramble(scramble(x.to_u64()^7)^y.to_u64())^z.to_u64())>>11).to_f64()/9007199254740992.0
+}
+fn ease(t: f64) -> f64 { t*t*(3.0-2.0*t) }
+fn ramp(a: f64,b: f64,x: f64) -> f64 { ease(sat((x-a)/(b-a))) }
+fn noise(p: V) -> f64 {
+    let fx = std.f64.floor(p.x)
+    let fy = std.f64.floor(p.y)
+    let fz = std.f64.floor(p.z)
+    let x = fx.to_i64()
+    let y = fy.to_i64()
+    let z = fz.to_i64()
+    let u = ease(p.x-fx)
+    let q = ease(p.y-fy)
+    let t = ease(p.z-fz)
+    let a = mixed(mixed(hash(x,y,z),hash(x+1,y,z),u),mixed(hash(x,y+1,z),hash(x+1,y+1,z),u),q)
+    let b = mixed(mixed(hash(x,y,z+1),hash(x+1,y,z+1),u),mixed(hash(x,y+1,z+1),hash(x+1,y+1,z+1),u),q)
+    mixed(a,b,t)
+}
+fn cloud(p: V) -> f64 {
+    let a = noise(p)
+    let b = noise(add(scale(p,2.13),gray(17.3)))
+    let c = noise(add(scale(p,4.41),gray(41.9)))
+    (a*4.0+b*2.0+c)/7.0
+}
+
+// ---- Edges. Every triangle knows the sharp edges near it on its own side of
+// the object: `sharp` above 0 sticks out and wears, below 0 is an inner corner.
+@derive(Copy)
+struct Rim { a: V, way: V, sharp: f64 }
+struct Seam { a: u64, first: u64, second: u64, count: u64, twist: bool, sharp: f64 }
+
+fn off(p: V,r: Rim) -> f64 {
+    let q = sub(p,r.a)
+    let k = sat(dot(q,r.way)/greater(1e-30,dot(r.way,r.way)))
+    let d = sub(q,scale(r.way,k))
+    std.f64.sqrt(dot(d,d))
+}
+fn find_rims(mut w: World,from: u64) {
+    let any = false
+    for i in from..w.tris.len() {
+        let m = w.paints[w.tris[i].mat]
+        any = any || m.wear>0.0 || m.dust>0.0
+    }
+    if !any { return }
+    let lo = gray(1e30)
+    let hi = gray(-1e30)
+    for i in from..w.tris.len() {
+        let t = w.tris[i]
+        for p in [t.a,add(t.a,t.e),add(t.a,t.f)] { lo = low(lo,p); hi = high(hi,p) }
+    }
+    let grain = greater(1e-12,largest(sub(hi,lo))*1e-6)
+    let origin = mix(lo,hi,0.5)
+    let names: Map<u64,u64> = Map.new()
+    let up: Vec<u64> = []
+    let ids: Vec<u64> = []
+    for i in from..w.tris.len() {
+        let t = w.tris[i]
+        for p in [t.a,add(t.a,t.e),add(t.a,t.f)] {
+            let key = corner(sub(p,origin),grain)
+            let id = up.len()
+            if names.get_view(key) is .Some(old) { id = old.to_owned() } else { names.insert(key,id); up.push(id) }
+            ids.push(id)
+        }
+        let n = ids.len()
+        let a = root(up,ids[n-3])
+        for k in [ids[n-2],ids[n-1]] {
+            let b = root(up,k)
+            if b!=a { up[b] = a }
+        }
+    }
+    // Which way each piece is wound: its volume, seen from its own middle.
+    let count = w.tris.len()-from
+    let middle = Vec.filled<V>(up.len(),gray(0.0))
+    let parts = Vec.filled<f64>(up.len(),0.0)
+    let volume = Vec.filled<f64>(up.len(),0.0)
+    for i in 0..count {
+        let r = root(up,ids[i*3])
+        middle[r] = add(middle[r],centroid(w.tris[from+i]))
+        parts[r] = parts[r]+1.0
+    }
+    for i in 0..count {
+        let r = root(up,ids[i*3])
+        let t = w.tris[from+i]
+        volume[r] = volume[r]+dot(sub(t.a,scale(middle[r],1.0/parts[r])),cross(t.e,t.f))
+    }
+    let seams: Vec<Seam> = []
+    let known: Map<u64,u64> = Map.new()
+    let sides: Vec<u64> = []
+    for i in 0..count {
+        for k in 0..3u64 {
+            let a = ids[i*3+k]
+            let b = ids[i*3+(k+1)%3]
+            let key = std.num.min(a,b)*4294967296+std.num.max(a,b)
+            let at = seams.len()
+            if known.get_view(key) is .Some(old) {
+                at = old.to_owned()
+                seams[at].second = i
+                seams[at].count = seams[at].count+1
+                seams[at].twist = seams[at].a==a
+            } else {
+                known.insert(key,at)
+                seams.push(Seam { a,first:i,second:i,count:1,twist:false,sharp:0.0 })
+            }
+            sides.push(at)
+        }
+    }
+    for j in 0..seams.len() {
+        // Borders, and edges where faces disagree about the outside, say nothing.
+        if seams[j].count!=2 || seams[j].twist { continue }
+        let s = w.tris[from+seams[j].first]
+        let t = w.tris[from+seams[j].second]
+        // 0.82 is where `smooth` begins to draw an edge.
+        let k = ramp(0.82,0.6,dot(s.n,t.n))
+        if k<=0.0 { continue }
+        let out = dot(sub(centroid(t),centroid(s)),s.n)*volume[root(up,ids[seams[j].first*3])]
+        seams[j].sharp = if out<0.0 { k } else { -k }
+    }
+    // A long thin face is cut in triangles, so look over soft edges for sharp ones too.
+    for i in 0..count {
+        let t = w.tris[from+i]
+        let m = w.paints[t.mat]
+        if m.wear<=0.0 && m.dust<=0.0 { continue }
+        let b = add(t.a,t.e)
+        let c = add(t.a,t.f)
+        let tlo = sub(low(t.a,low(b,c)),gray(reach()))
+        let thi = add(high(t.a,high(b,c)),gray(reach()))
+        let queue: Vec<u64> = [i]
+        let seen: Vec<u64> = []
+        let start = w.rims.len()
+        let q: u64 = 0
+        while q<queue.len() {
+            let x = queue[q]
+            q += 1
+            let near = w.tris[from+x]
+            let ends = [near.a,add(near.a,near.e),add(near.a,near.f)]
+            for k in 0..3u64 {
+                let at = sides[x*3+k]
+                let done = false
+                for old in seen { done = done || old==at }
+                if done { continue }
+                seen.push(at)
+                let p = ends[k]
+                let z = ends[(k+1)%3]
+                let l = low(p,z)
+                let h = high(p,z)
+                if l.x>thi.x || l.y>thi.y || l.z>thi.z || h.x<tlo.x || h.y<tlo.y || h.z<tlo.z { continue }
+                let sharp = seams[at].sharp
+                if sharp!=0.0 { w.rims.push(Rim { a:p,way:sub(z,p),sharp }); continue }
+                if seams[at].count!=2 || queue.len()>=16 { continue }
+                let other = if seams[at].first==x { seams[at].second } else { seams[at].first }
+                let was = false
+                for old in queue { was = was || old==other }
+                if !was { queue.push(other) }
+            }
+        }
+        w.tris[from+i].rim = start
+        w.tris[from+i].rims = w.rims.len()-start
+    }
+}
+
+// ---- Scratches: in every cell of a flat grid some straight, shallow cuts.
+// Gives the tilt across the cut, -1 to 1, its direction, and how deep it is.
+@derive(Copy)
+struct Cut { x: f64, y: f64, deep: f64 }
+fn cuts(x: f64,y: f64,cell: f64,width: f64,amount: f64,seed: i64) -> Cut {
+    let best = Cut { x:0.0,y:0.0,deep:0.0 }
+    let i = std.f64.floor(x/cell).to_i64()
+    let j = std.f64.floor(y/cell).to_i64()
+    for a in -1..2i64 { for b in -1..2i64 {
+        let cx = i+a
+        let cy = j+b
+        for k in 0..2i64 {
+            let s = seed*8+k*4
+            if hash(cx,cy,s)>amount { continue }
+            let turn = 2.0*pi()*hash(cx,cy,s+1)
+            let long = cell*(0.25+0.7*hash(cx,cy,s+2))
+            let dx = std.f64.cos(turn)
+            let dy = std.f64.sin(turn)
+            let px = x-(cx.to_f64()+0.5)*cell
+            let py = y-(cy.to_f64()+hash(cx,cy,s+3))*cell
+            let along = px*dx+py*dy
+            // Not quite straight, and thinner towards the ends.
+            let part = sat(1.0-std.f64.abs(along)/long)
+            let side = py*dx-px*dy+0.06*along*along/cell
+            let wide = width*std.f64.sqrt(part)
+            if part<=0.0 || std.f64.abs(side)>=wide { continue }
+            let t = side/wide
+            let deep = std.f64.sqrt(part)
+            if deep>best.deep { best = Cut { x:-dy*t,y:dx*t,deep } }
+        }
+    } }
+    best
+}
+
+@derive(Copy)
+struct Skin { m: Surface, n: V }
+fn used(w: World,m: Surface,t: Tri,p: V,n: V) -> Skin {
+    let k = Skin { m,n }
+    let bare = 1e9
+    let inner = 1e9
+    for i in t.rim..(t.rim+t.rims) {
+        let r = w.rims[i]
+        let d = off(p,r)/greater(0.05,std.f64.abs(r.sharp))
+        if r.sharp>0.0 { bare = lesser(bare,d) } else { inner = lesser(inner,d) }
+    }
+    if m.scratch>0.0 {
+        let a = m.scratch
+        // Hands and cloths leave the shine uneven.
+        k.m.rough = sat(m.rough+a*0.3*(cloud(scale(p,9.0))-0.42))
+        let flat = v(std.f64.abs(t.n.x),std.f64.abs(t.n.y),std.f64.abs(t.n.z))
+        let side: u64 = if flat.y>=flat.x && flat.y>=flat.z { 1 } else if flat.x>=flat.z { 0 } else { 2 }
+        let x = if side==0 { p.y } else { p.x }
+        let y = if side==2 { p.y } else { p.z }
+        let some = a*ramp(0.3,0.65,cloud(scale(p,3.1)))
+        let c = cuts(x,y,0.14,0.0011,some*0.6,side.to_i64()+1)
+        if c.deep<=0.0 { c = cuts(x,y,0.035,0.0004,some,side.to_i64()+5) }
+        if c.deep>0.0 {
+            let way = if side==0 { v(0.0,c.x,c.y) } else if side==1 { v(c.x,0.0,c.y) } else { v(c.x,c.y,0.0) }
+            k.n = unit(add(n,scale(way,0.5*c.deep)))
+            k.m.color = mix(k.m.color,gray(0.5),0.45*c.deep*(if m.metal>=0.3 { 1.0 } else { 0.5 }))
+            k.m.rough = greater(k.m.rough,0.3)
+        }
+    }
+    if m.wear>0.0 && bare<reach() {
+        let close = std.f64.exp(-bare/(0.004+0.008*m.wear))
+        let rub = ramp(0.0,0.14,close*(0.1+cloud(scale(p,45.0))+0.7*cloud(scale(p,4.0)))-1.15+0.6*m.wear)
+        if rub>0.0 {
+            // Metal under its paint; anything else only goes pale.
+            let under = Surface { color:mix(m.color,gray(0.7),0.35),metal:m.metal,rough:greater(m.rough,0.6),alpha:m.alpha,emit:m.emit,ior:m.ior,wear:0.0,scratch:0.0,dust:0.0 }
+            if m.metal>=0.3 { under.color = mix(m.color,v(0.56,0.55,0.53),0.8); under.metal = 1.0; under.rough = 0.34 }
+            k.m.color = mix(k.m.color,under.color,rub)
+            k.m.metal = mixed(k.m.metal,under.metal,rub)
+            k.m.rough = mixed(k.m.rough,under.rough,rub)
+        }
+    }
+    if m.dust>0.0 {
+        let lie = ramp(0.25,0.95,n.y)*(0.3+0.35*cloud(scale(p,2.3))+0.45*cloud(scale(p,31.0)))
+        let nook = if n.y> -0.3 { std.f64.exp(-inner/0.012)*0.8 } else { 0.0 }
+        let rubbed = if bare<reach() { 1.0-0.7*std.f64.exp(-bare/0.01) } else { 1.0 }
+        let grit = 0.8+0.4*noise(scale(p,900.0))
+        let on = sat(m.dust*greater(lie*rubbed,nook)*grit)*0.85
+        k.m.color = mix(k.m.color,v(0.27,0.23,0.18),on)
+        k.m.metal = k.m.metal*(1.0-on)
+        k.m.rough = mixed(k.m.rough,0.95,std.f64.sqrt(on))
+    }
+    k
+}

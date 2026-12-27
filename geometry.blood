@@ -12,45 +12,111 @@ fn mix(a: V, b: V, t: f64) -> V { add(scale(a,1.0-t),scale(b,t)) }
 fn dot(a: V, b: V) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
 fn cross(a: V,b: V) -> V { v(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x) }
 fn unit(a: V) -> V { scale(a,1.0/std.f64.sqrt(std.f64.max(1e-30,dot(a,a)))) }
-fn low(a: V,b: V) -> V { v(std.f64.min(a.x,b.x),std.f64.min(a.y,b.y),std.f64.min(a.z,b.z)) }
-fn high(a: V,b: V) -> V { v(std.f64.max(a.x,b.x),std.f64.max(a.y,b.y),std.f64.max(a.z,b.z)) }
+// Plain comparisons: coordinates are never NaN, and std's checks for it cost a third of a render.
+@inline
+fn lesser(a: f64,b: f64) -> f64 { if a<b { a } else { b } }
+@inline
+fn greater(a: f64,b: f64) -> f64 { if a>b { a } else { b } }
+fn low(a: V,b: V) -> V { v(lesser(a.x,b.x),lesser(a.y,b.y),lesser(a.z,b.z)) }
+fn high(a: V,b: V) -> V { v(greater(a.x,b.x),greater(a.y,b.y),greater(a.z,b.z)) }
 fn axis(a: V,i: u64) -> f64 { if i==0 { a.x } else if i==1 { a.y } else { a.z } }
-fn largest(a: V) -> f64 { std.f64.max(a.x,std.f64.max(a.y,a.z)) }
-fn smallest(a: V) -> f64 { std.f64.min(a.x,std.f64.min(a.y,a.z)) }
+fn largest(a: V) -> f64 { greater(a.x,greater(a.y,a.z)) }
+fn smallest(a: V) -> f64 { lesser(a.x,lesser(a.y,a.z)) }
 fn sat(x: f64) -> f64 { std.f64.clamp(x,0.0,1.0) }
 
 @derive(Copy)
-struct Surface { color: V, metal: f64, rough: f64, alpha: f64, emit: f64 }
-struct Tri { a: V, e: V, f: V, n: V, na: V, nb: V, nc: V, mat: u64 }
+struct Surface { color: V, metal: f64, rough: f64, alpha: f64, emit: f64, ior: f64, wear: f64, scratch: f64, dust: f64 }
+struct Tri { a: V, e: V, f: V, n: V, na: V, nb: V, nc: V, mat: u64, solid: f64, rim: u64, rims: u64 }
 struct Node { lo: V, hi: V, start: u64, end: u64, skip: u64 }
-struct World { tris: Vec<Tri>, nodes: Vec<Node>, paints: Vec<Surface> }
+struct World { tris: Vec<Tri>, nodes: Vec<Node>, paints: Vec<Surface>, rims: Vec<Rim> }
 
-// Preorder BVH. A miss jumps over the entire subtree without a traversal stack.
+fn centroid(t: Tri) -> V { add(t.a,scale(add(t.e,t.f),1.0/3.0)) }
+fn half_area(lo: V,hi: V) -> f64 {
+    let s = sub(hi,lo)
+    s.x*s.y+s.y*s.z+s.z*s.x
+}
+fn bin(c: V,k: u64,from: f64,rate: f64) -> u64 { std.num.min(((axis(c,k)-from)*rate).to_u64(),11u64) }
+
+// Preorder BVH: the first child is the next node, the second follows the
+// first child's subtree (its `skip`). Splits come from the surface area
+// heuristic over twelve bins on each axis.
 fn build(mut w: World, start: u64, end: u64, depth: u64) {
     let lo = gray(1e30)
     let hi = gray(-1e30)
+    let clo = lo
+    let chi = hi
     for i in start..end {
         let t = w.tris[i]
         let b = add(t.a,t.e)
         let c = add(t.a,t.f)
         lo = low(lo,low(t.a,low(b,c)))
         hi = high(hi,high(t.a,high(b,c)))
+        let m = centroid(t)
+        clo = low(clo,m)
+        chi = high(chi,m)
     }
     let slot = w.nodes.len()
     w.nodes.push(Node { lo,hi,start,end,skip:slot+1 })
-    if end-start <= 6 || depth >= 40 { return }
-    let size = sub(hi,lo)
-    let k: u64 = if size.x == largest(size) { 0 } else if size.y >= size.z { 1 } else { 2 }
-    let split = axis(add(lo,hi),k)*0.5
-    let mid = start
-    for i in start..end {
-        let t = w.tris[i]
-        if axis(t.a,k)+axis(add(t.e,t.f),k)/3.0 < split {
-            w.tris.swap(mid,i)
-            mid += 1
+    let count = end-start
+    if count <= 2 || depth >= 60 { return }
+    let best = if count<=8 { count.to_f64()*half_area(lo,hi) } else { 1e300 }
+    let best_axis: u64 = 3
+    let best_bin: u64 = 0
+    // Past this depth halving alone keeps the tree within the traversal stack.
+    if depth<36 {
+        for k in 0..3u64 {
+            let from = axis(clo,k)
+            let width = axis(chi,k)-from
+            if width<=1e-12 { continue }
+            let rate = 12.0/width
+            let los = [gray(1e30); 12]
+            let his = [gray(-1e30); 12]
+            let counts = [0u64; 12]
+            for i in start..end {
+                let t = w.tris[i]
+                let j = bin(centroid(t),k,from,rate)
+                let b = add(t.a,t.e)
+                let c = add(t.a,t.f)
+                los[j] = low(los[j],low(t.a,low(b,c)))
+                his[j] = high(his[j],high(t.a,high(b,c)))
+                counts[j] += 1
+            }
+            let right = [0.0f64; 12]
+            let rlo = gray(1e30)
+            let rhi = gray(-1e30)
+            let n: u64 = 0
+            for step in 0..11u64 {
+                let j = 11-step
+                rlo = low(rlo,los[j])
+                rhi = high(rhi,his[j])
+                n += counts[j]
+                right[j] = if n==0 { 0.0 } else { n.to_f64()*half_area(rlo,rhi) }
+            }
+            let llo = gray(1e30)
+            let lhi = gray(-1e30)
+            n = 0
+            for j in 0..11u64 {
+                llo = low(llo,los[j])
+                lhi = high(lhi,his[j])
+                n += counts[j]
+                if n==0 || n==count { continue }
+                let cost = half_area(lo,hi)+n.to_f64()*half_area(llo,lhi)+right[j+1]
+                if cost<best { best = cost; best_axis = k; best_bin = j }
+            }
         }
     }
-    if mid==start || mid==end { mid = start+(end-start)/2 }
+    let mid = start
+    if best_axis<3 {
+        let from = axis(clo,best_axis)
+        let rate = 12.0/(axis(chi,best_axis)-from)
+        for i in start..end {
+            if bin(centroid(w.tris[i]),best_axis,from,rate)<=best_bin {
+                w.tris.swap(mid,i)
+                mid += 1
+            }
+        }
+    } else if count<=8 { return }
+    if mid==start || mid==end { mid = start+count/2 }
     build(mut w,start,mid,depth+1)
     build(mut w,mid,end,depth+1)
     let skip = w.nodes.len()
@@ -60,36 +126,63 @@ fn build(mut w: World, start: u64, end: u64, depth: u64) {
 @derive(Copy)
 struct Hit { dist: f64, index: u64, u: f64, bary: f64 }
 fn inv(x: f64) -> f64 { if std.f64.abs(x)<1e-20 { 1e20 } else { 1.0/x } }
+// Where a ray enters a box, or 1e300 when it misses it or enters past `limit`.
+@inline
+fn enter(node: Node,o: V,id: V,limit: f64) -> f64 {
+    let a = mul(sub(node.lo,o),id)
+    let b = mul(sub(node.hi,o),id)
+    let near = greater(0.0,largest(low(a,b)))
+    if near>lesser(limit,smallest(high(a,b))) { 1e300 } else { near }
+}
+// The nearer child first; the other waits on the stack with its distance.
 fn trace(w: World, o: V, d: V, limit: f64, any_hit: bool) -> Hit {
     let best = Hit { dist:limit,index:w.tris.len(),u:0.0,bary:0.0 }
     let id = v(inv(d.x),inv(d.y),inv(d.z))
+    if enter(w.nodes[0],o,id,limit)>=1e300 { return best }
+    let stack = [0u64; 64]
+    let wait = [0.0f64; 64]
+    let top: u64 = 0
     let i: u64 = 0
-    while i<w.nodes.len() {
+    loop {
         let node = w.nodes[i]
-        let a = mul(sub(node.lo,o),id)
-        let b = mul(sub(node.hi,o),id)
-        if std.f64.max(0.0,largest(low(a,b))) > std.f64.min(best.dist,smallest(high(a,b))) {
-            i = node.skip
-            continue
-        }
-        i += 1
-        for j in node.start..node.end {
-            let t = w.tris[j]
-            let p = cross(d,t.f)
-            let det = dot(t.e,p)
-            if std.f64.abs(det)<1e-16 { continue }
-            let s = sub(o,t.a)
-            let u = dot(s,p)/det
-            if u<0.0 || u>1.0 { continue }
-            let q = cross(s,t.e)
-            let b2 = dot(d,q)/det
-            if b2<0.0 || u+b2>1.0 { continue }
-            let dist = dot(t.f,q)/det
-            if dist>1e-7 && dist<best.dist {
-                best = Hit { dist,index:j,u,bary:b2 }
-                if any_hit { return best }
+        if node.start==node.end {
+            let left = i+1
+            let right = w.nodes[left].skip
+            let a = enter(w.nodes[left],o,id,best.dist)
+            let b = enter(w.nodes[right],o,id,best.dist)
+            if a<1e300 || b<1e300 {
+                if a<=b {
+                    if b<1e300 { stack[top] = right; wait[top] = b; top += 1 }
+                    i = left
+                } else {
+                    if a<1e300 { stack[top] = left; wait[top] = a; top += 1 }
+                    i = right
+                }
+                continue
+            }
+        } else {
+            for j in node.start..node.end {
+                let t = w.tris[j]
+                let p = cross(d,t.f)
+                let det = dot(t.e,p)
+                if std.f64.abs(det)<1e-16 { continue }
+                let s = sub(o,t.a)
+                let u = dot(s,p)/det
+                if u<0.0 || u>1.0 { continue }
+                let q = cross(s,t.e)
+                let b2 = dot(d,q)/det
+                if b2<0.0 || u+b2>1.0 { continue }
+                let dist = dot(t.f,q)/det
+                if dist>1e-7 && dist<best.dist {
+                    best = Hit { dist,index:j,u,bary:b2 }
+                    if any_hit { return best }
+                }
             }
         }
+        loop {
+            if top==0 { return best }
+            top -= 1
+            if wait[top]<best.dist { i = stack[top]; break }
+        }
     }
-    best
 }

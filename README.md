@@ -73,6 +73,7 @@ npm run build:studio
 | `/save NAME` | Writes `NAME.3draft` into Downloads and into the `/load` list. A later save replaces that file. Files the editor did not write are never replaced |
 | `/download` | Writes another copy into Downloads |
 | `/load NAME`, `/l` | Saved scenes and the model library |
+| `/render NAME 1920 256` | A path-traced picture of the view into Downloads: name, width, paths a pixel, then `--sun 30 70`, `--hdri FILE`, `--light 0.5`, `--worn 0.5`, all optional |
 | `/area PLACE` | A real place: terrain, roads and buildings from OpenStreetMap and Copernicus DEM. Sends the place name to those services |
 
 The library is the sibling `../3draft-models` checkout, `BLOO3D_MODELS`, or the public one on the web.
@@ -107,7 +108,7 @@ codex mcp add bloo3d-ray -- "$PWD/bloo3d-ray" --edit --mcp
 ```
 
 The server joins the window that is already open, or opens one. The window stays open when the client leaves.
-Tools: Spider-Paint's modelling steps (`add_box`, `add_mesh`, `extrude_face`, `boolean`, `material`, ...), each one undo step in the window, and `state`, `command`, `camera`, `render` (PNG), `area`, `open` and `save`.
+Tools: Spider-Paint's modelling steps (`add_box`, `add_mesh`, `extrude_face`, `boolean`, `material`, ...), each one undo step in the window, and `state`, `command`, `camera`, `render` (PNG), `photo` (a path-traced PNG in Downloads), `area`, `open` and `save`.
 The connection is a private socket in `~/.bloo3d-ray`. There is no network service.
 
 ## Native Studio
@@ -169,6 +170,34 @@ curl -fL https://raw.githubusercontent.com/Pengeszikra/3draft-models/aa37903406a
 
 If the model library is already checked out next door, skip the download
 and pass `../3draft-models/spider-fly-car.3draft` directly.
+
+## Path tracing
+
+`--path` follows light as it travels: surfaces light each other, glowing materials are lamps, roughness is the GGX microfacet model.
+
+```sh
+./bloo3d-ray --path spider-fly-car.3draft car.png 1280 64
+./bloo3d-ray --path spider-fly-car.3draft night.png 1280 256 --light 0.02
+./bloo3d-ray --path spider-fly-car.3draft sunset.png 1280 64 --sun 4 150
+./bloo3d-ray --path spider-fly-car.3draft old.png 1280 64 --worn 0.4
+./bloo3d-ray --path spider-fly-car.3draft place.png 1280 64 --hdri place.hdr --turn 90
+```
+
+The numbers are width (960), paths a pixel (64), yaw and pitch as for the CPU stills. Four times the paths halve the noise.
+`--light N` sets the light from outside (1). Near 0 only what glows gives light.
+`--sun HEIGHT DIRECTION` puts the scene under an open sky, in degrees: height -5 to 90 (4 is sunset, -4 dusk), direction 0 is +Z and 90 is +X.
+`--hdri FILE` lights it with a Radiance `.hdr` picture all round (equirectangular). The ground of the picture takes the shadows. `--turn` rotates it.
+`--worn N` (0 to 1, 0 is new) makes things look used: metal gets bare edges, scratches and an uneven shine, and dust lies on everything that looks up. It follows the shape of the model, without textures, and takes one unit as a metre. A material can say it itself with `wear`, `scratch` and `dust` (0 to 1), which goes before `--worn`: `"dust": 0` keeps it clean. Glass and lamps stay clean.
+A denoiser cleans the picture, guided by paint, direction and place. `--raw` leaves it out. Pictures wider than 4096 are always raw.
+`--from EYE_X EYE_Y EYE_Z LOOK_X LOOK_Y LOOK_Z FOV` puts the camera anywhere.
+In the editor `/render NAME WIDTH PATHS` makes the picture from the window's view into Downloads, with the same options after it (`--sun 30 70`), and MCP clients have `photo`.
+On an Apple M1 the car takes about 30 s at 800×450 with 64 paths, 41 s with `--worn 0.4`. The npm build has `--path`, `--light`, `--sun`, `--worn` and `--raw`, on one core.
+
+See-through paint with `rough` below 0.4 is real glass (or water). A closed body bends light and colours it by the way made inside, so thick parts are darker; a single sheet is a thin pane.
+`alpha` says how deep the colour goes: near 0 clear, near 1 the full colour and more and more painted. The optional `ior` of a material is its index of refraction (1.5; water is 1.33). Rougher see-through paint, as steam, stays a veil.
+
+Not here yet: bright spots of light focused by glass (caustics), and clouds. The shadow of glass is tinted but plain.
+Very bright indirect samples are cut at 25, or they would stay as white dots.
 
 ## Live turntable
 

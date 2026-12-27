@@ -100,3 +100,399 @@ test "viewer ignores invisible faces and keeps scene text out of scripts" {
     assert page.contains("requestAnimationFrame")
     assert page.contains("webgl2")
 }
+
+// ---- The path tracer against what physics says.
+fn plate(mut w: World,a: V,e: V,f: V,mat: u64) {
+    let n = unit(cross(e,f))
+    w.tris.push(Tri { a,e,f:add(e,f),n,na:n,nb:n,nc:n,mat,solid:0.0,rim:0,rims:0 })
+    w.tris.push(Tri { a,e:add(e,f),f,n,na:n,nb:n,nc:n,mat,solid:0.0,rim:0,rims:0 })
+}
+fn paint(c: f64,metal: f64,rough: f64,alpha: f64,emit: f64) -> Surface {
+    Surface { color:gray(c),metal,rough,alpha,emit,ior:1.5,wear:0.0,scratch:0.0,dust:0.0 }
+}
+fn mean(w: World,r: Rig,o: V,d: V,count: u64) -> f64 {
+    let s: u64 = 77
+    let sum = 0.0
+    for i in 0..count { 
+        let note = blank()
+        sum += follow(w,r,o,d,(i.to_f64()+0.5)/count.to_f64(),mut note,mut s).y
+    }
+    sum/count.to_f64()
+}
+fn near(a: f64,b: f64,part: f64) -> bool { std.f64.abs(a-b)<=part*std.f64.abs(b) }
+
+test "a white surface returns all light, at any roughness" {
+    let w = load(fixture())?
+    let r = rig(w,1.0,studio_sky())
+    let s: u64 = 5
+    for rough in [0.05f64,0.3,0.6,1.0] {
+        for metal in [0.0f64,1.0] {
+            for c in [0.25f64,0.6,1.0] {
+                let m = paint(1.0,metal,rough,1.0,0.0)
+                let o = v(std.f64.sqrt(1.0-c*c),0.0,c)
+                let sum = 0.0
+                for _ in 0..20000u64 {
+                    let q = respond(r,m,o,bounce(m,o,mut s))
+                    if q.pdf>0.0 { sum += q.f.y/q.pdf }
+                }
+                sum = sum/20000.0
+                assert sum>0.9 && sum<1.04
+            }
+        }
+    }
+}
+
+test "the chance of a bounce matches where bounces go" {
+    let m = paint(0.5,0.3,0.5,1.0,0.0)
+    let r = rig(load(fixture())?,1.0,studio_sky())
+    let o = unit(v(0.6,0.2,0.7))
+    let s: u64 = 9
+    let even = 0.0
+    let chosen = 0.0
+    let chances = 0.0
+    for _ in 0..200000u64 {
+        let h = draw(mut s)
+        let a = 2.0*pi()*draw(mut s)
+        let e = std.f64.sqrt(1.0-h*h)
+        let q = respond(r,m,o,v(e*std.f64.cos(a),e*std.f64.sin(a),h))
+        even += q.f.y*2.0*pi()
+        chances += q.pdf*2.0*pi()
+        let b = respond(r,m,o,bounce(m,o,mut s))
+        if b.pdf>0.0 { chosen += b.f.y/b.pdf }
+    }
+    assert near(even,chosen,0.02)
+    assert chances/200000.0>0.95 && chances/200000.0<1.01
+}
+
+test "a glowing plate lights a surface by the inverse square" {
+    let w = World { tris:[],nodes:[],paints:[paint(0.5,0.0,0.7,1.0,0.0),paint(1.0,0.0,1.0,1.0,0.8)],rims:[] }
+    plate(mut w,v(-5.0,0.0,5.0),v(10.0,0.0,0.0),v(0.0,0.0,-10.0),0)
+    plate(mut w,v(-0.05,2.0,-0.05),v(0.1,0.0,0.0),v(0.0,0.0,0.1),1)
+    build(mut w,0,w.tris.len(),0)
+    let r = rig(w,0.0,studio_sky())
+    r.floor = false
+    let d = unit(v(1.0,-1.0,0.0))
+    // The plate glows with 4, is 0.01 large and 2 away.
+    let view = v(std.f64.sqrt(0.5),0.0,std.f64.sqrt(0.5))
+    let expected = respond(r,w.paints[0],view,v(0.0,0.0,1.0)).f.y*4.0*0.01/4.0
+    assert near(mean(w,r,v(-1.0,1.0,0.0),d,4000),expected,0.02)
+    // A half-clear pane between them takes its share.
+    w.paints.push(paint(1.0,0.0,0.5,0.5,0.0))
+    plate(mut w,v(-0.5,1.5,-0.5),v(1.0,0.0,0.0),v(0.0,0.0,1.0),2)
+    w.nodes.clear()
+    build(mut w,0,w.tris.len(),0)
+    let behind = rig(w,0.0,studio_sky())
+    behind.floor = false
+    let part = mean(w,behind,v(-1.0,1.0,0.0),d,20000)/expected
+    assert part>0.46 && part<0.56
+}
+
+test "in a room of one brightness a white thing disappears" {
+    for metal in [0.0f64,1.0] {
+        let w = World { tris:[],nodes:[],paints:[paint(0.001,0.0,1.0,1.0,200.0),paint(1.0,metal,0.5,1.0,0.0)],rims:[] }
+        let c = v(-2.0,-2.0,-2.0)
+        let x = v(4.0,0.0,0.0)
+        let y = v(0.0,4.0,0.0)
+        let z = v(0.0,0.0,4.0)
+        plate(mut w,c,x,y,0)
+        plate(mut w,c,y,z,0)
+        plate(mut w,c,z,x,0)
+        plate(mut w,add(c,z),x,y,0)
+        plate(mut w,add(c,x),y,z,0)
+        plate(mut w,add(c,y),z,x,0)
+        plate(mut w,v(-0.5,-0.5,0.0),v(1.0,0.0,0.0),v(0.0,1.0,0.0),1)
+        build(mut w,0,w.tris.len(),0)
+        let r = rig(w,0.0,studio_sky())
+        r.floor = false
+        let wall = mean(w,r,v(1.0,1.0,1.0),v(0.0,0.0,-1.0),6000)
+        let thing = mean(w,r,v(0.0,0.0,1.5),unit(v(0.1,0.1,-1.0)),6000)
+        assert near(thing,wall,0.05)
+    }
+}
+
+test "rows of the path tracer repeat exactly" {
+    let w = load(fixture())?
+    let cam = camera(w,32,2,25.0,10.0)
+    let r = rig(w,1.0,studio_sky())
+    let a = path_line(w,r,cam,9)
+    let b = path_line(w,r,cam,9)
+    for x in 0..32u64 { assert a[x].light.x==b[x].light.x && a[x].light.x>=0.0 }
+}
+
+// ---- Skies and the denoiser.
+// A 16x8 picture, packed as real files are: bright above, half as bright below.
+fn small_hdr(sun_at: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 8 +X 16\n")
+    for y in 0..8u64 {
+        b.push_bytes([2u8,2,0,16])
+        for part in 0..3u64 {
+            if y*16+5==sun_at {
+                b.push_bytes([5u8,64,64,64,64,64,1,255,138,64])
+            } else { b.push_bytes([144u8,64]) }
+        }
+        b.push_byte(144)
+        b.push_byte(if y<4 { 130 } else { 129 })
+    }
+    let out: Vec<u8> = []
+    for x in b.view_of() { out.push(x) }
+    out
+}
+
+test "an hdr picture is read, and broken ones are refused" {
+    let k = read_hdr(small_hdr(21))?
+    assert k.wide==16 && k.tall==8 && k.image.len()==128
+    assert near(k.image[21].y/k.image[20].y,255.0/64.0,1e-9)
+    assert near(k.image[0].y/k.image[127].y,2.0,1e-9)
+    let bytes = small_hdr(21)
+    bytes.truncate(90)
+    let cut: Option<Sky> = try read_hdr(bytes)
+    assert cut is .None
+    let text: Option<Sky> = try read_hdr([35u8,63,10,10])
+    assert text is .None
+}
+
+test "looks towards a sky follow their own chances" {
+    let skies: Vec<Sky> = []
+    skies.push(studio_sky())
+    skies.push(open_sky(35.0,120.0))
+    skies.push(open_sky(-3.0,0.0))
+    skies.push(read_hdr(small_hdr(21))?)
+    for k in skies {
+        let s: u64 = 3
+        let up = 0.0
+        let all = 0.0
+        // Light on open ground, by chosen and by even directions.
+        for i in 0..40000u64 {
+            let d = toward_sky(k,(i.to_f64()+0.5)/40000.0,mut s)
+            let p = sky_pdf(k,d)
+            if p>0.0 {
+                up += luma(sky(k,d))*d.y/p/40000.0
+                all += 1.0/p/40000.0
+            }
+        }
+        // 1/p adds up to the size of half a sphere.
+        assert near(all,2.0*pi(),0.04)
+        if k.kind!=in_studio() { assert near(up,luma(k.even),0.02) }
+    }
+}
+
+test "a day sky is blue, the low sun red" {
+    let noon = open_sky(60.0,0.0)
+    let top = noon.image[0]
+    assert top.z>1.8*top.x
+    let evening = open_sky(2.0,0.0)
+    assert evening.sun_light.x>4.0*evening.sun_light.z
+    assert luma(evening.even)<luma(noon.even)
+}
+
+test "open ground looks like the photograph it stands for" {
+    let w = World { tris:[],nodes:[],paints:[paint(0.5,0.0,0.5,1.0,0.0)],rims:[] }
+    plate(mut w,v(0.0,0.0,0.0),v(0.001,0.0,0.0),v(0.0,0.001,0.0),0)
+    build(mut w,0,w.tris.len(),0)
+    let r = rig(w,1.0,read_hdr(small_hdr(21))?)
+    let d = unit(v(0.3,-0.5,0.8))
+    assert near(mean(w,r,v(3.0,2.0,0.0),d,4000),scenery(r.sky,d).y,0.02)
+}
+
+test "the denoiser keeps light and edges and takes the noise" {
+    let cam = camera(load(fixture())?,64,4,0.0,10.0)
+    let s: u64 = 4
+    let rows: Vec<Vec<Shot>> = []
+    for y in 0..cam.height {
+        let line: Vec<Shot> = []
+        for x in 0..cam.width {
+            let left = x<32
+            let l = (if left { 1.0 } else { 0.25 })*(0.5+draw(mut s))
+            line.push(Shot { direct:gray(0.0),light:gray(l),paint:gray(0.5),n:if left { v(0.0,0.0,1.0) } else { v(1.0,0.0,0.0) },
+                at:v(x.to_f64(),y.to_f64(),0.0),far:10.0,doubt:if left { 0.083 } else { 0.0052 } })
+        }
+        rows.push(move line)
+    }
+    for i in 0..4u64 {
+        let next: Vec<Vec<Shot>> = []
+        for y in 0..cam.height { next.push(share_light(rows,cam,y,1u64<<i,1.0)) }
+        rows = move next
+    }
+    for x in [2u64,20,31] { assert std.f64.abs(rows[18][x].light.x-1.0)<0.12 }
+    for x in [32u64,45,61] { assert std.f64.abs(rows[18][x].light.x-0.25)<0.04 }
+}
+
+// ---- Glass.
+fn block(lo: V,hi: V,colour: str,alpha: f64) -> Scene {
+    let a = lo
+    let b = hi
+    Scene { format:"3draft-scene",version:3,palette:[Paint { name:"glass",color:colour.clone(),rough:0.0,alpha }],
+        objects:[Item { mesh:Mesh {
+            pos:[a.x,a.y,a.z, b.x,a.y,a.z, b.x,b.y,a.z, a.x,b.y,a.z, a.x,a.y,b.z, b.x,a.y,b.z, b.x,b.y,b.z, a.x,b.y,b.z],
+            faces:[[3,2,1,0],[4,5,6,7],[0,1,5,4],[2,3,7,6],[1,2,6,5],[3,0,4,7]],mats:["glass"],faceMats:[0,6]
+        } }] }
+}
+fn bright_room(mut w: World,size: f64) {
+    let mat = w.paints.len()
+    w.paints.push(paint(0.001,0.0,1.0,1.0,200.0))
+    let c = gray(-size)
+    let x = v(2.0*size,0.0,0.0)
+    let y = v(0.0,2.0*size,0.0)
+    let z = v(0.0,0.0,2.0*size)
+    plate(mut w,c,x,y,mat)
+    plate(mut w,c,y,z,mat)
+    plate(mut w,c,z,x,mat)
+    plate(mut w,add(c,z),x,y,mat)
+    plate(mut w,add(c,x),y,z,mat)
+    plate(mut w,add(c,y),z,x,mat)
+    w.nodes.clear()
+    build(mut w,0,w.tris.len(),0)
+}
+
+test "glass bodies are told from sheets, whichever way they are wound" {
+    let scene = block(gray(-1.0),gray(1.0),"#ffffff",0.2)
+    let w = load(scene)?
+    // The mean way through a cube of 2 is 4*8/24.
+    for t in w.tris { assert near(t.solid,0.75,1e-6) && dot(t.n,t.a)>0.0 }
+    for i in 0..6u64 {
+        let f = scene.objects[0].mesh.faces[i].clone()
+        scene.objects[0].mesh.faces[i] = [f[3],f[2],f[1],f[0]]
+    }
+    for t in load(scene)?.tris { assert near(t.solid,-0.75,1e-6) }
+    scene.objects[0].mesh.faces.truncate(5)
+    scene.objects[0].mesh.faceMats = [0,5]
+    for t in load(scene)?.tris { assert t.solid==0.0 }
+    scene.palette[0].alpha = 1.0
+    for t in load(block(gray(-1.0),gray(1.0),"#ffffff",1.0))?.tris { assert t.solid==0.0 }
+}
+
+test "light bends by Snell's law and reflects by Fresnel's" {
+    let a = 0.8
+    let d = v(std.f64.sin(a),-std.f64.cos(a),0.0)
+    let n = v(0.0,1.0,0.0)
+    let t = bend(d,n,std.f64.cos(a),1.0/1.5)
+    assert near(t.x*1.5,std.f64.sin(a),1e-9) && t.y<0.0
+    assert near(fresnel(1.0,1.0/1.5),0.04,1e-6)
+    // The same way back loses the same part; past the critical angle all is reflected.
+    assert near(fresnel(-t.y,1.5),fresnel(std.f64.cos(a),1.0/1.5),1e-6)
+    assert fresnel(0.6,1.5)==1.0
+}
+
+test "clear glass disappears in a room of one brightness" {
+    let scene = block(v(-0.5,-0.4,-0.3),v(0.4,0.5,0.3),"#ffffff",0.05)
+    for i in 0..2u64 {
+        let w = load(scene)?
+        if i==1 { for j in 0..w.tris.len() { w.tris[j].solid = 0.0 } }
+        bright_room(mut w,3.0)
+        let r = rig(w,0.0,studio_sky())
+        r.floor = false
+        let wall = mean(w,r,v(1.5,1.5,1.0),unit(v(0.1,0.0,-1.0)),6000)
+        let seen = mean(w,r,v(0.2,0.3,2.0),unit(v(-0.15,-0.2,-1.0)),12000)
+        assert near(seen,wall,0.03)
+    }
+}
+
+test "thicker glass is darker, by the way made inside" {
+    // The mean way sets the colour, so a wide plate twice its mean way across tells the law.
+    let scene = block(v(-50.0,-50.0,-0.5),v(50.0,50.0,0.5),"#bcbcbc",0.5)
+    let w = load(scene)?
+    let m = w.paints[0]
+    let way = 1.0/std.f64.abs(w.tris[0].solid)
+    assert way>1.9 && way<2.0
+    let once = fade(murk(m,w.tris[0].solid),1.0).x
+    assert near(once*once,fade(murk(m,w.tris[0].solid),2.0).x,1e-9)
+    assert near(fade(murk(m,w.tris[0].solid),way).x,stain(m).x,1e-9)
+    // A shadow ray straight through: two faces and the way between them, less what is painted.
+    let r = rig(w,0.0,studio_sky())
+    let left = clear(w,r,v(0.1,0.2,3.0),v(0.0,0.0,-1.0),10.0,false).x
+    assert near(left,0.96*0.96*0.875*once,0.001)
+}
+
+// ---- Use.
+fn used_block(wear: f64,dust: f64,flip: bool) -> World fails { InvalidScene, std.Malformed } {
+    let scene = block(gray(-1.0),gray(1.0),"#404040",1.0)
+    scene.palette[0].metal = 0.8
+    scene.palette[0].wear = wear
+    scene.palette[0].dust = dust
+    if flip {
+        for i in 0..6u64 {
+            let f = scene.objects[0].mesh.faces[i].clone()
+            scene.objects[0].mesh.faces[i] = [f[3],f[2],f[1],f[0]]
+        }
+    }
+    load(scene)?
+}
+
+test "both halves of a face know its edges, whichever way it is wound" {
+    for flip in [false,true] {
+        let w = used_block(1.0,0.0,flip)?
+        for t in w.tris {
+            // Two edges are its own, the other two are seen over the diagonal.
+            assert t.rims==4
+            for i in t.rim..(t.rim+4) { assert w.rims[i].sharp>0.99 }
+        }
+    }
+    assert used_block(0.0,0.0,false)?.rims.is_empty()
+}
+
+test "an inner corner is told from an outer edge" {
+    // An L: the corner at the origin looks inwards.
+    let scene = Scene { format:"3draft-scene",version:3,palette:[Paint { name:"m",color:"#808080",metal:1.0,wear:1.0 }],
+        objects:[Item { mesh:Mesh {
+            pos:[0.0,0.0,0.0, 2.0,0.0,0.0, 2.0,-1.0,0.0, -1.0,-1.0,0.0, -1.0,2.0,0.0, 0.0,2.0,0.0,
+                 0.0,0.0,1.0, 2.0,0.0,1.0, 2.0,-1.0,1.0, -1.0,-1.0,1.0, -1.0,2.0,1.0, 0.0,2.0,1.0],
+            faces:[[0,1,2,3],[0,3,4,5],[9,8,7,6],[11,10,9,6],[1,0,6,7],[2,1,7,8],[3,2,8,9],[4,3,9,10],[5,4,10,11],[0,5,11,6]],
+            mats:["m"],faceMats:[0,10]
+        } }] }
+    let w = load(scene)?
+    let inner: u64 = 0
+    for r in w.rims {
+        let own = off(v(0.0,0.0,0.5),r)<1e-9
+        assert (r.sharp<0.0)==own
+        if own { inner += 1 }
+    }
+    assert inner==4
+}
+
+test "use wears edges, leaves faces, and dust lies on top only" {
+    let w = used_block(1.0,1.0,false)?
+    let bare = 0.0
+    let flat = 0.0
+    for i in 0..400u64 {
+        let z = -0.9+i.to_f64()*0.0045
+        for t in w.tris {
+            if t.n.x>0.9 {
+                let m = w.paints[t.mat]
+                bare += used(w,m,t,v(1.0,-0.9995,z),t.n).m.metal/800.0
+                let k = used(w,m,t,v(1.0,0.0,z),t.n).m
+                assert k.color.x==m.color.x && k.metal==m.metal
+            }
+            if t.n.y< -0.9 { assert used(w,w.paints[t.mat],t,v(0.0,-1.0,z),t.n).m.metal==0.8 }
+            if t.n.y>0.9 { flat += used(w,w.paints[t.mat],t,v(0.0,1.0,z),t.n).m.metal/800.0 }
+        }
+    }
+    assert bare>0.9 && flat<0.6
+}
+
+test "what a material says of its use goes before --worn" {
+    let scene = block(gray(-1.0),gray(1.0),"#404040",1.0)
+    let m = load_worn(scene,0.5)?.paints[0]
+    assert m.wear==0.0 && m.scratch==0.0 && near(m.dust,0.3,1e-9)
+    scene.palette[0].metal = 1.0
+    scene.palette[0].dust = 0.0
+    m = load_worn(scene,0.5)?.paints[0]
+    assert m.wear==0.5 && m.scratch==0.5 && m.dust==0.0
+    scene.palette[0].alpha = 0.5
+    assert load_worn(scene,0.5)?.paints[0].wear==0.0
+}
+
+test "a scratched, worn and dusty white surface makes no light" {
+    let w = used_block(1.0,1.0,false)?
+    w.paints[0] = paint(1.0,1.0,0.3,1.0,0.0)
+    w.paints[0].wear = 1.0
+    w.paints[0].scratch = 1.0
+    w.paints[0].dust = 1.0
+    bright_room(mut w,3.0)
+    let r = rig(w,0.0,studio_sky())
+    r.floor = false
+    let wall = mean(w,r,v(1.5,1.5,2.0),unit(v(0.1,0.0,-1.0)),4000)
+    for i in 0..20u64 {
+        assert mean(w,r,v(0.1*i.to_f64()-1.0,2.5,0.3),v(0.0,-1.0,0.0),400)<=wall*1.02
+    }
+}

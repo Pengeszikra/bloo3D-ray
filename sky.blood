@@ -1,0 +1,306 @@
+namespace ray
+
+// What lights the scene from outside: the studio, a real sky with the sun in
+// it, or a photograph of a place (a Radiance .hdr picture all round).
+// Directions below the horizon give no light: the floor is there.
+
+struct Sky {
+    kind: u64, wide: u64, tall: u64, image: Vec<V>, cdf: Vec<f64>, turn: f64,
+    sun: V, sun_light: V, even: V
+}
+fn in_studio() -> u64 { 0 }
+fn in_air() -> u64 { 1 }
+fn in_photo() -> u64 { 2 }
+
+// ---- The studio: a dim sky, the strip banks and two round soft boxes.
+fn softbox(d: V,to: V) -> f64 {
+    let t = sat((dot(d,unit(to))-0.983)/0.004)
+    t*t*(3.0-2.0*t)
+}
+fn boxes(d: V) -> V {
+    let c = studio(d)
+    c = add(c,scale(v(56.0,50.0,44.0),softbox(d,v(-0.35,1.0,0.35))))
+    add(c,scale(v(16.0,26.0,43.0),softbox(d,v(0.75,0.6,-0.8))))
+}
+// The studio's walls as the camera sees them; the soft boxes stay out of the picture.
+fn backdrop(d: V) -> V { add(v(0.009,0.015,0.027),scale(v(0.08,0.12,0.2),sat(d.y*d.y*3.5))) }
+
+// ---- Pictures all round: the middle looks along -Z, right is +X.
+fn round_x(k: Sky,d: V) -> f64 {
+    let u = 0.5+std.f64.atan2(d.x,-d.z)/(2.0*pi())+k.turn
+    u-std.f64.floor(u)
+}
+fn pixel_of(k: Sky,d: V) -> u64 {
+    let x = std.num.min((round_x(k,d)*k.wide.to_f64()).to_u64(),k.wide-1)
+    let y = std.num.min((std.f64.acos(std.f64.clamp(d.y,-1.0,1.0))/pi()*k.tall.to_f64()).to_u64(),k.tall-1)
+    y*k.wide+x
+}
+fn direction(k: Sky,x: f64,y: f64) -> V {
+    let a = 2.0*pi()*(x/k.wide.to_f64()-0.5-k.turn)
+    let b = pi()*y/k.tall.to_f64()
+    v(std.f64.sin(b)*std.f64.sin(a),std.f64.cos(b),-std.f64.sin(b)*std.f64.cos(a))
+}
+fn sun_edge() -> f64 { 0.99998918 }
+fn sun_size() -> f64 { 2.0*pi()*(1.0-sun_edge()) }
+fn has_sun(k: Sky) -> bool { k.sun_light.x>0.0 }
+
+// Light from d, as the rays that look for light find it.
+fn sky(k: Sky,d: V) -> V {
+    if d.y<=0.0 { return gray(0.0) }
+    if k.kind==in_studio() { return boxes(d) }
+    let c = k.image[pixel_of(k,d)]
+    if has_sun(k) && dot(d,k.sun)>=sun_edge() { add(c,k.sun_light) } else { c }
+}
+// What the camera sees there: smooth between pixels.
+fn scenery(k: Sky,d: V) -> V {
+    if k.kind==in_studio() { return backdrop(d) }
+    let x = round_x(k,d)*k.wide.to_f64()-0.5+k.wide.to_f64()
+    let y = std.f64.clamp(std.f64.acos(std.f64.clamp(d.y,-1.0,1.0))/pi()*k.tall.to_f64()-0.5,0.0,(k.tall-1).to_f64())
+    let i = x.to_u64()
+    let j = std.num.min(y.to_u64(),k.tall-2)
+    let s = x-i.to_f64()
+    let a = i%k.wide
+    let b = (i+1)%k.wide
+    let row = j*k.wide
+    let c = mix(mix(k.image[row+a],k.image[row+b],s),mix(k.image[row+k.wide+a],k.image[row+k.wide+b],s),y-j.to_f64())
+    if has_sun(k) && d.y>0.0 && dot(d,k.sun)>=sun_edge() { add(c,k.sun_light) } else { c }
+}
+
+// The first entry above x*total in a running sum.
+fn pick(cdf: Vec<f64>,x: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = cdf.len()-1
+    let goal = x*cdf[hi]
+    while lo<hi {
+        let mid = (lo+hi)/2
+        if cdf[mid]>goal { hi = mid } else { lo = mid+1 }
+    }
+    lo
+}
+fn share(cdf: Vec<f64>,i: u64) -> f64 {
+    (cdf[i]-(if i==0 { 0.0 } else { cdf[i-1] }))/cdf[cdf.len()-1]
+}
+
+// A direction to look for light in, bright ones more often; half of the looks go to the sun.
+fn toward_sky(k: Sky,turn: f64,mut s: u64) -> V {
+    let q = turn
+    if has_sun(k) {
+        if q<0.5 {
+            let c = 1.0-draw(mut s)*(1.0-sun_edge())
+            let r = std.f64.sqrt(greater(0.0,1.0-c*c))
+            let a = 2.0*pi()*draw(mut s)
+            return unit(world(frame(k.sun),v(r*std.f64.cos(a),r*std.f64.sin(a),c)))
+        }
+        q = 2.0*q-1.0
+    }
+    let i = pick(k.cdf,q)
+    let x = (i%k.wide).to_f64()+draw(mut s)
+    let y = (i/k.wide).to_f64()+draw(mut s)
+    if k.kind!=in_studio() { return direction(k,x,y) }
+    let h = y/k.tall.to_f64()
+    let r = std.f64.sqrt(greater(0.0,1.0-h*h))
+    let a = 2.0*pi()*x/k.wide.to_f64()
+    v(r*std.f64.cos(a),h,r*std.f64.sin(a))
+}
+// How likely `toward_sky` is to give d, per solid angle.
+fn sky_pdf(k: Sky,d: V) -> f64 {
+    if d.y<=0.0 { return 0.0 }
+    let cells = (k.wide*k.tall).to_f64()
+    if k.kind==in_studio() {
+        let u = std.f64.atan2(d.z,d.x)/(2.0*pi())
+        if u<0.0 { u += 1.0 }
+        let x = std.num.min((u*k.wide.to_f64()).to_u64(),k.wide-1)
+        let y = std.num.min((d.y*k.tall.to_f64()).to_u64(),k.tall-1)
+        return share(k.cdf,y*k.wide+x)*cells/(2.0*pi())
+    }
+    let p = share(k.cdf,pixel_of(k,d))*cells/(2.0*pi()*pi()*greater(1e-6,std.f64.sqrt(greater(0.0,1.0-d.y*d.y))))
+    if !has_sun(k) { return p }
+    0.5*p+(if dot(d,k.sun)>=sun_edge() { 0.5/sun_size() } else { 0.0 })
+}
+
+fn studio_sky() -> Sky {
+    // The upper half of the sphere in cells of equal solid angle.
+    let k = Sky { kind:in_studio(),wide:384,tall:128,image:[],cdf:[],turn:0.0,
+        sun:gray(0.0),sun_light:gray(0.0),even:gray(0.0) }
+    let sum = 0.0
+    for y in 0..k.tall {
+        for x in 0..k.wide {
+            for q in 0..4u64 {
+                let a = 2.0*pi()*(x.to_f64()+0.25+0.5*(q%2).to_f64())/k.wide.to_f64()
+                let h = (y.to_f64()+0.25+0.5*(q/2).to_f64())/k.tall.to_f64()
+                let r = std.f64.sqrt(1.0-h*h)
+                sum += luma(boxes(v(r*std.f64.cos(a),h,r*std.f64.sin(a))))
+            }
+            k.cdf.push(sum)
+        }
+    }
+    k
+}
+
+// Set the exposure and prepare the search for light. `goal` is the light that
+// falls on open ground, given what the picture has now.
+fn expose(mut k: Sky,strong: f64) {
+    let even = scale(k.sun_light,sun_size()*greater(0.0,k.sun.y))
+    let sum = 0.0
+    for y in 0..k.tall {
+        // The solid angle of a pixel, and the part of it that counts on level ground.
+        let from = std.f64.cos(pi()*y.to_f64()/k.tall.to_f64())
+        let to = std.f64.cos(pi()*(y+1).to_f64()/k.tall.to_f64())
+        let above = from+to>1e-9
+        let area = if above { (from-to)*2.0*pi()/k.wide.to_f64() } else { 0.0 }
+        let level = if above { (from*from-to*to)*pi()/k.wide.to_f64() } else { 0.0 }
+        for x in 0..k.wide {
+            let c = k.image[y*k.wide+x]
+            sum += luma(c)*area
+            k.cdf.push(sum)
+            even = add(even,scale(c,level))
+        }
+    }
+    // The eye gets used to dusk, but not fully: `strong` below 1 keeps it darker than day.
+    let now = greater(1e-12,luma(even))
+    let gain = if strong>=1.0 { 3.6/now } else { 3.6*std.f64.pow(now/18.0,1.0-strong)/now }
+    for i in 0..k.image.len() { k.image[i] = scale(k.image[i],gain) }
+    k.sun_light = scale(k.sun_light,gain)
+    k.even = scale(even,gain)
+}
+
+// ---- The sky over the ground: sunlight scattered once by air, haze and
+// ozone, in kilometres. Sun strength outside the air is 20.
+fn air_top() -> f64 { 6460.0 }
+fn ground() -> f64 { 6360.0 }
+fn leaves_at(o: V,d: V,radius: f64) -> f64 {
+    let b = dot(o,d)
+    -b+std.f64.sqrt(greater(0.0,b*b-dot(o,o)+radius*radius))
+}
+fn meets_ground(o: V,d: V) -> bool {
+    let b = dot(o,d)
+    b<0.0 && b*b-dot(o,o)+ground()*ground()>0.0
+}
+// Air, haze and ozone at a height.
+fn dense(p: V) -> V {
+    let h = greater(0.0,std.f64.sqrt(dot(p,p))-ground())
+    v(std.f64.exp(-h/8.0),std.f64.exp(-h/1.2),greater(0.0,1.0-std.f64.abs(h-25.0)/15.0))
+}
+fn dimmed(depth: V) -> V {
+    let a = add(scale(v(0.0058,0.0135,0.0331),depth.x),add(gray(0.0044*depth.y),scale(v(0.00065,0.00188,0.000085),depth.z)))
+    v(std.f64.exp(-a.x),std.f64.exp(-a.y),std.f64.exp(-a.z))
+}
+fn depth_to_space(p: V,d: V) -> V {
+    let far = leaves_at(p,d,air_top())
+    let sum = gray(0.0)
+    let last = 0.0
+    for i in 1..13u64 {
+        let q = i.to_f64()/12.0
+        let t = far*q*q
+        sum = add(sum,scale(dense(add(p,scale(d,(t+last)*0.5))),t-last))
+        last = t
+    }
+    sum
+}
+fn air(d: V,sun: V) -> V {
+    let o = v(0.0,ground()+0.05,0.0)
+    let far = leaves_at(o,d,air_top())
+    let c = dot(d,sun)
+    let small = 3.0/(16.0*pi())*(1.0+c*c)
+    let g = 0.76
+    let haze = 3.0/(8.0*pi())*(1.0-g*g)*(1.0+c*c)/((2.0+g*g)*std.f64.pow(1.0+g*g-2.0*g*c,1.5))
+    let depth = gray(0.0)
+    let sum = gray(0.0)
+    let last = 0.0
+    for i in 1..33u64 {
+        let q = i.to_f64()/32.0
+        let t = far*q*q
+        let p = add(o,scale(d,(t+last)*0.5))
+        let m = scale(dense(p),t-last)
+        depth = add(depth,scale(m,0.5))
+        if !meets_ground(p,sun) {
+            let seen = dimmed(add(depth,depth_to_space(p,sun)))
+            sum = add(sum,mul(seen,add(scale(v(0.0058,0.0135,0.0331),m.x*small),gray(0.004*m.y*haze))))
+        }
+        depth = add(depth,scale(m,0.5))
+        last = t
+    }
+    scale(sum,20.0)
+}
+// `high` and `yaw` in degrees; yaw 0 is +Z, towards +X, as for the camera.
+fn open_sky(high: f64,yaw: f64) -> Sky {
+    let a = high*0.01745329252
+    let b = yaw*0.01745329252
+    let sun = v(std.f64.sin(b)*std.f64.cos(a),std.f64.sin(a),std.f64.cos(b)*std.f64.cos(a))
+    let k = Sky { kind:in_air(),wide:512,tall:256,image:[],cdf:[],turn:0.0,sun,sun_light:gray(0.0),even:gray(0.0) }
+    for y in 0..k.tall {
+        for x in 0..k.wide {
+            // Below the horizon the horizon goes on, for a smooth edge.
+            let d = direction(k,x.to_f64()+0.5,lesser(y.to_f64()+0.5,(k.tall/2).to_f64()-0.1))
+            k.image.push(if y<=k.tall/2 { air(d,sun) } else { gray(0.0) })
+        }
+    }
+    let up = v(0.0,ground()+0.05,0.0)
+    if sun.y>0.0 { k.sun_light = scale(dimmed(depth_to_space(up,sun)),20.0/sun_size()) }
+    expose(mut k,0.65)
+    k
+}
+
+// ---- Radiance .hdr: a text head, then rows of colours that share an exponent.
+fn text_line(data: Vec<u8>,mut at: u64) -> str fails { std.Malformed } {
+    let line = std.bytes.Bytes.new()
+    while at<data.len() && data[at]!=10 {
+        if line.len()>4096 { fail std.Malformed { at } }
+        line.push_byte(data[at])
+        at += 1
+    }
+    at += 1
+    line.to_str()?
+}
+fn read_hdr(data: Vec<u8>) -> Sky fails { std.Malformed, std.Overflow } {
+    let at: u64 = 0
+    let first = text_line(data,mut at)?
+    if !first.starts_with("#?") { fail std.Malformed { at:0 } }
+    loop {
+        let line = text_line(data,mut at)?
+        if line.len()==0 { break }
+        if at>=data.len() || (line.starts_with("FORMAT=") && line!="FORMAT=32-bit_rle_rgbe") { fail std.Malformed { at } }
+    }
+    let size = text_line(data,mut at)?
+    let cross_at = size.find(" +X ") ?? { fail std.Malformed { at } }
+    if !size.starts_with("-Y ") { fail std.Malformed { at } }
+    let tall = std.num.parse_u64(size[3..cross_at])?
+    let wide = std.num.parse_u64(size[(cross_at+4)..size.len()])?
+    if wide<8 || wide>16384 || tall<4 || tall>8192 { fail std.Malformed { at } }
+    let k = Sky { kind:in_photo(),wide,tall,image:Vec.with_capacity<V>(wide*tall),cdf:[],turn:0.0,
+        sun:gray(0.0),sun_light:gray(0.0),even:gray(0.0) }
+    let line = Vec.filled<u8>(wide*4,0u8)
+    for _ in 0..tall {
+        if at+4>data.len() { fail std.Malformed { at } }
+        let packed = data[at]==2 && data[at+1]==2 && data[at+2]<128
+        if packed {
+            if data[at+2].to_u64()*256+data[at+3].to_u64()!=wide { fail std.Malformed { at } }
+            at += 4
+            for part in 0..4u64 {
+                let x: u64 = 0
+                while x<wide {
+                    if at+1>=data.len() { fail std.Malformed { at } }
+                    let n = data[at].to_u64()
+                    at += 1
+                    let same = n>128
+                    if same { n -= 128 }
+                    if n==0 || x+n>wide || (!same && at+n>data.len()) { fail std.Malformed { at } }
+                    for j in 0..n { line[(x+j)*4+part] = data[if same { at } else { at+j }] }
+                    at += if same { 1 } else { n }
+                    x += n
+                }
+            }
+        } else {
+            if at+wide*4>data.len() { fail std.Malformed { at } }
+            for j in 0..(wide*4) { line[j] = data[at+j] }
+            at += wide*4
+        }
+        for x in 0..wide {
+            let e = line[x*4+3]
+            let m = if e==0 { 0.0 } else { std.f64.pow(2.0,e.to_f64()-136.0) }
+            k.image.push(scale(v(line[x*4].to_f64(),line[x*4+1].to_f64(),line[x*4+2].to_f64()),m))
+        }
+    }
+    expose(mut k,1.0)
+    k
+}

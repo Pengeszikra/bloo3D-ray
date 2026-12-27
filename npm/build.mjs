@@ -7,7 +7,7 @@ import {join} from 'node:path';
 const read = file => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const sources = {};
-for (const name of ['package','geometry','studio','png','view','turntable']) {
+for (const name of ['package','geometry','studio','path','glass','worn','sky','clean','png','view','turntable']) {
   sources[name + '.blood'] = read(name + '.blood');
 }
 // Reuse the native loader; replace only the filesystem entry point.
