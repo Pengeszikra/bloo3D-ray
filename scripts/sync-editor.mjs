@@ -167,7 +167,7 @@ put('page.html', page)
 // the help, without the chapters of what is not here
 const chapters = /\b(vv|stories|space|vr|import|writing)\.md\b/
 cpSync(join(from, 'help'), join(to, 'help'), { recursive: true, filter: (f) => !chapters.test(f) })
-put('help/index.md', read('help/index.md').split('\n').filter((l) => !chapters.test(l)).join('\n').replace(/ · \[[^\]]*\]\(sky\.html\)/, ''))
+cpSync(resolve('editor/help'), join(to, 'help'), { recursive: true }) // (the first page is this program's own)
 for (const file of ['DISCLAIMER.md', 'DISCLAIMER.hu.md', 'LICENSE']) if (existsSync(join(from, file))) cpSync(join(from, file), join(to, file))
 const git = (...a) => execFileSync('git', ['-C', from, ...a], { encoding: 'utf8' }).trim()
 put('source.json', JSON.stringify({ repository: 'Pengeszikra/Spider-Paint', commit: git('rev-parse', 'HEAD'), version: JSON.parse(read('package.json')).version, dirty: git('status', '--porcelain', '--untracked-files=no') !== '' }, null, 2) + '\n')

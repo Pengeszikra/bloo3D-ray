@@ -392,13 +392,16 @@ function overlay(P, doc) {
 }
 function spider(P, el, W, H) {
   if (!shown(el) || has(el, 'gone')) return
-  const svg = el.querySelector('svg'), w = Math.min(W * 0.36, 220)
+  const w = Math.min(W * 0.36, 220)
+  emblem(P, el, W / 2, H * 0.46 - (w * 122) / 162 / 2, w)
+}
+// The spider in Blood's red, under it the version and what drives it.
+function emblem(P, el, cx, top, w) {
+  const svg = el.querySelector('svg'), ver = el.querySelector('.logoVer')
   const v = (svg?.getAttribute('viewBox') ?? '8 2 162 122').split(/\s+/).map(Number), k = w / v[2], h = v[3] * k
-  if (svg) P.svg(svg, (n) => (n.localName === 'path' ? { fill: BLOOD } : null), [k, k, W / 2 - w / 2 - v[0] * k, H * 0.46 - h / 2 - v[1] * k])
-  const ver = el.querySelector('.logoVer')
+  if (svg) P.svg(svg, (n) => (n.localName === 'path' ? { fill: BLOOD } : null), [k, k, cx - w / 2 - v[0] * k, top - v[1] * k])
   if (!ver) return
-  // the version, then what drives it
-  const words = `${ver.textContent} powered by `.trimStart(), y = H * 0.46 + h / 2 + 18, x = W / 2 - (P.width(words, 15) + 19) / 2
+  const words = `${ver.textContent} powered by `.trimStart(), y = top + h + 18, x = cx - (P.width(words, 15) + 19) / 2
   P.alpha = 0.6
   P.text(words, x, y, { size: 15 })
   P.alpha = 1
@@ -822,6 +825,7 @@ function reader(P, el, scroll) {
   const block = (n, x, w) => {
     const tag = n.localName
     if (n.hidden || n === close || n.id === 'helpNav') return
+    if (has(n, 'brand')) return (y > -200 && y < P.h && emblem(P, n, x + 126, y, 190), void (y += 190))
     if (SIZE[tag]) ((y += 12), flow(n, x, w, { size: SIZE[tag], weight: 600, col: '#f2f2f2' }), (y += 4))
     else if (tag === 'pre') { for (const l of n.textContent.split('\n')) (y > -30 && y < P.h + 30 && P.text(l, x + 10, y + 10, { size: 13, col: '#c9ccd1' }), (y += 19)); y += 8 }
     else if (tag === 'li') (P.text('•', x - 14, y + 11, { size: 14, col: '#8a9097' }), flow(n, x, w, { size: 14, weight: 500, col: '#c9ccd1' }))

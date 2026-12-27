@@ -149,6 +149,16 @@ export class Page {
     globalThis.cancelAnimationFrame = (id) => void this.frames.delete(id)
     globalThis.Worker = PageWorker
     const page = this, P = Element.prototype
+    // panels scroll by keys too (the help); how far is known once they are drawn
+    const tall = Object.getOwnPropertyDescriptor(P, 'scrollHeight').get
+    Object.defineProperty(P, 'scrollHeight', { configurable: true, get() { return tall.call(this) + (page.scrolls.get(this) ?? 0) } })
+    P.scrollTo = function (x, y) {
+      const to = typeof x === 'object' ? x?.top : y
+      if (page.scrolls.has(this) && Number.isFinite(to)) this.scrollTop = Math.max(0, Math.min(page.scrolls.get(this), to))
+    }
+    P.scrollBy = function (x, y) {
+      this.scrollTo(0, this.scrollTop + ((typeof x === 'object' ? x?.top : y) ?? 0))
+    }
     // the observers look once a frame: attributes and sizes are all the page asks about
     const watch = (read) => class {
       constructor(fn) { ((this.fn = fn), (this.on = new Map())) }
