@@ -6,9 +6,38 @@ Bloo3D-Ray reads the same local `.3draft` file and exports an interactive turnta
 
 Both modes work offline. The live view uses WebGL 2. The CPU ray tracer needs no graphics driver.
 
-![Spider flying car in the virtual studio](preview.jpg)
+![Spider flying car in the virtual studio](https://raw.githubusercontent.com/Pengeszikra/bloo3D-ray/main/preview.jpg)
 
-## First frame
+## Node.js 18+ · npm
+
+The package includes the Blood engine compiled to WebAssembly. It needs no
+Blood installation, native build or postinstall download. From a directory
+containing your scene, run either command.
+
+```sh
+npx bloo3d-ray --view spider-fly-car.3draft car.html
+npx bloo3d-ray spider-fly-car.3draft proof.png 480 2
+```
+
+For a permanent CLI, run `npm install -g bloo3d-ray`. To use the library,
+run `npm install bloo3d-ray`. Both ES modules and CommonJS are supported.
+
+```js
+import { readFileSync, writeFileSync } from 'node:fs';
+import { render, view } from 'bloo3d-ray';
+
+const scene = readFileSync('spider-fly-car.3draft');
+writeFileSync('car.html', view(scene));
+writeFileSync('proof.png', render(scene, { width: 480, samples: 2, yaw: 36, pitch: 9 }));
+```
+
+Both functions accept JSON text, a Buffer or a parsed scene. They run
+synchronously. The npm build uses one CPU thread, limits width to 4096 and
+accepts requests under 128 MiB. Use trusted scenes and small previews first.
+For larger stills the native CLI below can use multiple CPU cores.
+Both builds produce the same offline WebGL viewer.
+
+## Native build
 
 Use [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
 The compiler is pre-alpha. This snapshot was tested on Linux x86-64 with
@@ -93,6 +122,16 @@ lights are unsupported. Unknown fields are ignored. Missing mesh data or
 invalid indices fail the render. Glass has no refraction, emissive surfaces
 do not illuminate nearby objects and secondary rays have a bounded depth.
 Weather and full global illumination are outside this version.
+
+## npm maintenance
+
+The package includes `ray.wasm`. After changing the engine or version, use
+Blood 0.0.25 and wasm-ld to run `npm run build:wasm`. Commit the updated
+binary and `npm/wasm.json` with the sources. The build reuses the native
+scene loader and substitutes an in-memory entry point for the native CLI.
+Run `npm pack --dry-run` before publishing. The prepack hook verifies both
+hashes and runs the Node tests. Publishing an unchanged checkout needs
+only Node and npm. Blood notices are in [npm/blood](https://github.com/Pengeszikra/bloo3D-ray/tree/main/npm/blood).
 
 ## Verification
 

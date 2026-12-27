@@ -36,7 +36,9 @@ fn viewer(w: World) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     // Only numeric metadata and Base64 enter the page. Never interpolate names,
     // paths, URLs or executable strings from an input scene.
-    out.push_str("<!doctype html>\n<meta charset=utf-8>\n<script type=application/octet-stream id=mesh data-opaque=$opaque>")
+    out.push_str("<!doctype html>\n<meta charset=utf-8>\n")
+    out.push_str(startup())
+    out.push_str("<script type=application/octet-stream id=mesh data-opaque=$opaque>")
     out.push_str(std.enc.base64_str(data,.Standard))
     out.push_str("</script>\n")
     out.push_str(turntable())

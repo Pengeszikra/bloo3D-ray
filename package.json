@@ -1,0 +1,21 @@
+{
+  "name": "bloo3d-ray",
+  "version": "0.2.1",
+  "description": "Render 3Draft scenes to PNG or self-contained WebGL 2 turntables with Blood and WebAssembly.",
+  "license": "MIT",
+  "author": "Vívó Péter",
+  "repository": { "type": "git", "url": "git+https://github.com/Pengeszikra/bloo3D-ray.git" },
+  "homepage": "https://github.com/Pengeszikra/bloo3D-ray#readme",
+  "keywords": ["3draft", "spider-paint", "ray-tracing", "webgl2", "wasm", "blood"],
+  "engines": { "node": ">=18" },
+  "bin": { "bloo3d-ray": "npm/cli.cjs" },
+  "main": "./npm/index.cjs",
+  "types": "./npm/index.d.ts",
+  "files": ["npm/cli.cjs", "npm/index.cjs", "npm/index.d.ts", "ray.wasm", "DISCLAIMER*.md", "npm/blood", "favicon.svg"],
+  "scripts": {
+    "build:wasm": "node npm/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "prepack": "node npm/build.mjs --check && npm test"
+  },
+  "publishConfig": { "access": "public" }
+}

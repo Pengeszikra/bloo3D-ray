@@ -2,9 +2,7 @@ namespace ray
 
 // Inline the entire viewer in the binary. Exported files open over file://.
 fn turntable() -> str {
-    r###"<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bloo3D-Ray · Turntable</title>
-<style>
+    r###"<style>
 *{box-sizing:border-box}
 :root{color-scheme:dark;--gold:#ffbf78;--line:#ffffff26}
 body{margin:0;background:#101521;color:#f5f6fa;font:14px system-ui,sans-serif;overflow:hidden}
@@ -43,11 +41,14 @@ button:hover,select:hover{background:#333c4b}
 'use strict';
 const byId=id=>document.getElementById(id);
 function fail(reason){
+  byId('startSpider')?.remove();
   byId('error').hidden=false;
   byId('error').textContent=String(reason);
   document.querySelector('nav').hidden=true;
 }
-try{start()}catch(e){fail(e)}
+requestAnimationFrame(()=>requestAnimationFrame(()=>{
+  try{start()}catch(e){fail(e)}
+}));
 function start(){
   const canvas=document.querySelector('canvas');
   const gl=canvas.getContext('webgl2',{alpha:false, antialias:true, powerPreference:'high-performance'});
@@ -295,6 +296,7 @@ function start(){
     byId('play').textContent=playing?'Pause':'Play';
     byId('stats').textContent=playing?'WEBGL 2':'WEBGL 2 · PAUSED';
   }
+  let firstFrame=true;
   function frame(time){
     if(playing&&!drag){
       if(last)angle=(angle+TAU*Math.min(time-last,100)*Number(byId('speed').value)/24000)%TAU;
@@ -310,7 +312,18 @@ function start(){
         frames=0;startTime=time;
       }
     }
-    if(dirty){draw();dirty=false}
+    if(dirty){
+      try{draw()}catch(e){fail(e);return}
+      dirty=false;
+      if(firstFrame){
+        firstFrame=false;
+        const logo=byId('startSpider');
+        setTimeout(()=>{
+          logo.classList.add('ready');
+          setTimeout(()=>logo.remove(),450);
+        },Math.max(0,1000-(performance.now()-startedAt)));
+      }
+    }
     requestAnimationFrame(frame);
   }
   byId('play').onclick=()=>{playing=!playing;refresh()};
@@ -347,5 +360,23 @@ function start(){
   requestAnimationFrame(frame);
 }
 </script>
+"###
+}
+
+// Spider-Paint's startup spider and tab icon, in Blood red. Paint the
+// overlay before the (potentially large) inline mesh is parsed.
+fn startup() -> str {
+    r###"<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloo3D-Ray · Turntable</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20512%20512%22%20role%3D%22img%22%20aria-label%3D%22Bloo3D-Ray%22%3E%3Cdefs%3E%3CclipPath%20id%3D%22r%22%3E%3Crect%20width%3D%22512%22%20height%3D%22512%22%20rx%3D%22112%22%2F%3E%3C%2FclipPath%3E%3C%2Fdefs%3E%3Cg%20clip-path%3D%22url(%23r)%22%3E%3Crect%20width%3D%22256%22%20height%3D%22512%22%20fill%3D%22%230e0f10%22%2F%3E%3Crect%20x%3D%22256%22%20width%3D%22256%22%20height%3D%22512%22%20fill%3D%22%23212224%22%2F%3E%3Cpath%20d%3D%22M0%200H100V140H0V112H72V84H18V56H72V28H0Z%22%20fill%3D%22%239b5923%22%20transform%3D%22translate(84%20-18)%20skewY(-10)%20scale(1.38%201.55)%22%2F%3E%3Cpath%20d%3D%22M0%200H62L100%2040V100L62%20140H0Z%20M28%2028V112H52L72%2092V48L52%2028Z%22%20fill%3D%22%23b06f2f%22%20fill-rule%3D%22evenodd%22%20transform%3D%22translate(290%20-40)%20skewY(10)%20scale(1.38%201.55)%22%2F%3E%3Cg%20fill%3D%22%23dc1f3a%22%20transform%3D%22translate(51.63%20175)%20scale(2.2963)%22%3E%0A%20%20%3Cg%20stroke%3D%22%23dc1f3a%22%20stroke-width%3D%222.4%22%20stroke-linejoin%3D%22round%22%3E%0A%20%20%20%20%3Cpath%20d%3D%22M14%20109%2033%2066%2048%2060%2052%2077%2041%2069Z%20M164%20108%20146%2066%20131%2059%20127%2077%20138%2069Z%22%2F%3E%0A%20%20%20%20%3Cpath%20d%3D%22M30%20118%2051%20100%2081%20118Z%20M148%20118%20127%20100%2097%20118Z%22%2F%3E%0A%20%20%3C%2Fg%3E%0A%20%20%3Cpath%20fill-rule%3D%22evenodd%22%20d%3D%22M19%20118%2041%2078Q42%2076%2044%2077L56%2085%2055%2057Q55%2055%2057%2054L74%2044Q76%2043%2079%2043H100Q103%2043%20105%2044L121%2054Q123%2055%20123%2057L122%2085%20134%2077Q136%2076%20137%2078L159%20118Q160%20121%20157%20119L128%2091%2091%20115Q89%20116.5%2087%20115L50%2091%2021%20119Q18%20121%2019%20118Z%0A%20%20%20%20M65.5%2083a10.5%2010.5%200%201%200%2021%200a10.5%2010.5%200%201%200%20-21%200Z%0A%20%20%20%20M91.5%2083a10.5%2010.5%200%201%200%2021%200a10.5%2010.5%200%201%200%20-21%200Z%0A%20%20%20%20M60%2067a4%204%200%201%200%208%200a4%204%200%201%200%20-8%200Z%0A%20%20%20%20M68%2058a4%204%200%201%200%208%200a4%204%200%201%200%20-8%200Z%0A%20%20%20%20M79%2054a4%204%200%201%200%208%200a4%204%200%201%200%20-8%200Z%0A%20%20%20%20M91%2054a4%204%200%201%200%208%200a4%204%200%201%200%20-8%200Z%0A%20%20%20%20M102%2058a4%204%200%201%200%208%200a4%204%200%201%200%20-8%200Z%0A%20%20%20%20M110%2067a4%204%200%201%200%208%200a4%204%200%201%200%20-8%200Z%22%2F%3E%0A%3C%2Fg%3E%3C%2Fg%3E%3C%2Fsvg%3E">
+<style>
+body{margin:0;background:#101521}
+#startSpider{position:fixed;inset:0;display:grid;place-items:center;z-index:5;background:#101521;color:#dc1f3a;pointer-events:none;transition:opacity .42s}
+#startSpider svg{display:block;width:min(36vw,36vh,220px)}
+#startSpider.ready{opacity:0}
+@media(prefers-reduced-motion:reduce){#startSpider{transition:none}}
+</style>
+<div id="startSpider" role="status" aria-label="Loading Bloo3D-Ray"><svg viewBox="8 39 162 85" fill="currentColor" aria-hidden="true"><g stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"> <path d="M14 109 33 66 48 60 52 77 41 69Z M164 108 146 66 131 59 127 77 138 69Z"/> <path d="M30 118 51 100 81 118Z M148 118 127 100 97 118Z"/> </g> <path fill-rule="evenodd" d="M19 118 41 78Q42 76 44 77L56 85 55 57Q55 55 57 54L74 44Q76 43 79 43H100Q103 43 105 44L121 54Q123 55 123 57L122 85 134 77Q136 76 137 78L159 118Q160 121 157 119L128 91 91 115Q89 116.5 87 115L50 91 21 119Q18 121 19 118Z M65.5 83a10.5 10.5 0 1 0 21 0a10.5 10.5 0 1 0 -21 0Z M91.5 83a10.5 10.5 0 1 0 21 0a10.5 10.5 0 1 0 -21 0Z M60 67a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z M68 58a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z M79 54a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z M91 54a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z M102 58a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z M110 67a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z"/></svg></div>
+<script>const startedAt=performance.now();</script>
 "###
 }

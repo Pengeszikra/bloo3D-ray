@@ -1,0 +1,28 @@
+namespace ray
+
+// The npm host supplies a request on stdin. The renderer has no filesystem access.
+@derive(std.Json)
+struct Request {
+    scene: Scene, view: bool, width: u64, samples: u64, yaw: f64, pitch: f64
+}
+
+fn process_request() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, InvalidScene } {
+    let source = std.sys.Stdio.read_all_bytes(134217728)?
+    let req = std.json.decode<Request>(source.to_str()?)?
+    let w = load(req.scene)?
+    if req.view {
+        std.sys.Stdio.write_out(viewer(w))?
+        return
+    }
+    let cam = camera(w,req.width,req.samples,req.yaw,req.pitch)
+    let rows: Vec<Vec<V>> = []
+    for y in 0..cam.height { rows.push(scanline(w,cam,y)) }
+    std.sys.Stdio.write_out(png(cam,develop(rows,cam)))?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        process_request() ?? { return 1 }
+        0
+    }
+}

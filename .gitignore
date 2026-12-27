@@ -12,3 +12,6 @@
 /*.png
 /*.3draft
 /*.html
+
+node_modules/
+/*.tgz
