@@ -70,3 +70,33 @@ test "render deterministic PNG signature" {
     assert image.view_of()[1]==80
     assert image.view_of()[19]==32
 }
+
+test "view packs normalized float positions and separates alpha" {
+    let scene = fixture()
+    scene.palette[0].alpha = 0.5
+    let w = load(scene)?
+    let data = std.bytes.Bytes.new()
+    stream(w,false,mut data)
+    assert data.len()==96
+    // First opaque vertex (-1, -1, 0), followed by normal and blue paint.
+    assert data.view_of()[2]==128
+    assert data.view_of()[3]==191
+    assert data.view_of()[26]==255
+    assert data.view_of()[27]==255
+    stream(w,true,mut data)
+    assert data.len()==192
+    assert data.view_of()[96+24]==255
+    assert data.view_of()[96+27]==128
+}
+
+test "viewer ignores invisible faces and keeps scene text out of scripts" {
+    let scene = fixture()
+    scene.palette[1].alpha = 0.0
+    scene.palette[0].name = "</script>UNTRUSTED"
+    scene.objects[0].mesh.mats[1] = "</script>UNTRUSTED"
+    let page = viewer(load(scene)?).to_str()?
+    assert page.contains("data-opaque=3>")
+    assert !page.contains("UNTRUSTED")
+    assert page.contains("requestAnimationFrame")
+    assert page.contains("webgl2")
+}

@@ -125,8 +125,20 @@ fn append_mesh(mut w: World,m: Mesh,palette: Vec<Paint>) fails { InvalidScene, s
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, InvalidScene, std.Overflow } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
+        if args.len()>0 && args[0]=="--view" {
+            if args.len()!=3 || !args[2].ends_with(".html") || args[1]==args[2] {
+                std.sys.Stdio.eprintln("Usage: bloo3d-ray --view input.3draft output.html")
+                return 2
+            }
+            let scene = std.json.decode<Scene>(std.sys.Fs.read_text(args[1])?)?
+            let w = load(scene)?
+            let page = viewer(w)
+            std.sys.Fs.write_atomic(args[2],page)?
+            std.sys.Stdio.write_out("Open ${args[2]} in a WebGL2 browser · ${w.tris.len()} triangles\n")?
+            return 0
+        }
         if args.len()<2 || args.len()>6 || !args[1].ends_with(".png") {
-            std.sys.Stdio.eprintln("Usage: bloo3d-ray input.3draft output.png [width] [samples] [yaw] [pitch]")
+            std.sys.Stdio.eprintln("Usage: bloo3d-ray --view input.3draft output.html OR bloo3d-ray input.3draft output.png [width] [samples] [yaw] [pitch]")
             return 2
         }
         let width = if args.len()>2 { std.num.parse_u64(args[2])? } else { 960u64 }
