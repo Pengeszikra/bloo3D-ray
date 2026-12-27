@@ -1,0 +1,351 @@
+namespace ray
+
+// Inline the entire viewer in the binary. Exported files open over file://.
+fn turntable() -> str {
+    r###"<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloo3D-Ray · Turntable</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#ffbf78;--line:#ffffff26}
+body{margin:0;background:#101521;color:#f5f6fa;font:14px system-ui,sans-serif;overflow:hidden}
+canvas{display:block;width:100vw;height:100dvh;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+header,footer{position:absolute;left:4%;right:4%;display:flex;align-items:center;justify-content:space-between;pointer-events:none}
+header{top:4%}footer{bottom:4%;gap:16px}
+strong{font-size:20px;letter-spacing:-.7px}b{color:var(--gold)}
+small,output{font:11px ui-monospace,monospace;letter-spacing:1px;color:#c1cdde}
+small{display:block;margin-top:6px}output{text-align:right}
+nav[hidden]{display:none}nav{display:flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:16px;padding:6px;background:#0b0e16e8;pointer-events:auto}
+button,select{font:inherit;border:0;border-radius:10px;padding:10px 14px;color:inherit;background:transparent;cursor:pointer}
+select{background:#1b2330}
+button:hover,select:hover{background:#333c4b}
+#play{background:var(--gold);color:#251708;font-weight:650;min-width:88px}
+#progress{height:2px;position:absolute;bottom:0;background:var(--gold);left:0}
+#error{position:absolute;inset:30% 10% auto;text-align:center;padding:24px;background:#141926;border-radius:14px;white-space:pre-wrap}
+@media(max-width:760px){footer{justify-content:center}footer small{display:none}button,select{padding:9px}nav{gap:1px}strong{font-size:16px}small,output{font-size:10px}}
+</style>
+<canvas aria-label="Rotating 3Draft model. Drag to orbit and scroll to zoom."></canvas>
+<header>
+<div><strong>Bloo3D<b>–</b>Ray</strong><small>STUDIO / TURNTABLE</small></div>
+<output><b id="stats"></b><small id="count"></small></output>
+</header>
+<footer>
+<small>DRAG TO ORBIT · SCROLL TO ZOOM</small>
+<nav aria-label="Turntable controls">
+<button id="play" title="Space">Pause</button>
+<select id="speed" aria-label="Rotation speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+<button id="reset">Reset</button>
+<button id="save">PNG ↓</button>
+</nav>
+</footer>
+<div id="progress"></div><div id="error" role="alert" hidden></div>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+function fail(reason){
+  byId('error').hidden=false;
+  byId('error').textContent=String(reason);
+  document.querySelector('nav').hidden=true;
+}
+try{start()}catch(e){fail(e)}
+function start(){
+  const canvas=document.querySelector('canvas');
+  const gl=canvas.getContext('webgl2',{alpha:false, antialias:true, powerPreference:'high-performance'});
+  if(!gl) throw Error('WebGL 2 unavailable. Enable graphics acceleration or use the Blood PNG renderer.');
+  canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();fail('Graphics context lost. Waiting for recovery…')});
+  canvas.addEventListener('webglcontextrestored',()=>location.reload());
+
+  function program(vertex,fragment){
+    const p=gl.createProgram();
+    function attach(type,source){
+      const s=gl.createShader(type);
+      gl.shaderSource(s,'#version 300 es\nprecision highp float;\n'+source);
+      gl.compileShader(s);
+      if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p,s);
+      gl.deleteShader(s);
+    }
+    attach(gl.VERTEX_SHADER,vertex);
+    attach(gl.FRAGMENT_SHADER,fragment);
+    gl.linkProgram(p);
+    if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+    const u={};
+    for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++){
+      const name=gl.getActiveUniform(p,i).name;
+      u[name]=gl.getUniformLocation(p,name);
+    }
+    return {p,u};
+  }
+  // All passes share the same rotating model and stationary lights.
+  const transform=`
+    layout(location=0) in vec3 position;
+    uniform mat3 spin;
+    uniform float ground;
+  `;
+  const camera=`
+    uniform vec3 eye;
+    uniform mat3 basis;
+    uniform vec2 lens;
+  `;
+  const shadow=program(transform+`
+    void main(){
+      vec3 p=spin*position;
+      gl_Position=vec4((p.xz+vec2(.31,-.23)*(p.y-ground))*.4,0.,1.);
+    }`,`
+    out vec4 pixel;
+    void main(){pixel=vec4(1.);}`);
+  const model=program(transform+camera+`
+    layout(location=1) in vec3 normal;
+    layout(location=2) in vec4 paint;
+    layout(location=3) in vec4 surface;
+    uniform bool mirror;
+    out vec3 pos,N;
+    out vec4 albedo,params;
+    void main(){
+      pos=spin*position;
+      N=spin*normal;
+      albedo=vec4(paint.rgb*paint.rgb,paint.a);
+      params=surface;
+      vec3 q=pos;
+      if(mirror)q.y=2.*ground-q.y;
+      vec3 view=transpose(basis)*(q-eye);
+      gl_Position=vec4(view.xy/lens,1.001*view.z-.08,view.z);
+    }`,`
+    uniform vec3 eye;
+    uniform float ground;
+    uniform bool mirror;
+    in vec3 pos,N;
+    in vec4 albedo,params;
+    out vec4 pixel;
+    float strip(vec3 r,vec3 axis,vec2 size,float blur){
+      vec3 z=normalize(axis),x=normalize(cross(vec3(0,1,0),z));
+      vec2 uv=abs(vec2(dot(r,x),dot(r,cross(z,x))))/max(.0001,dot(r,z));
+      vec2 mask=1.-smoothstep(size-vec2(blur),size+vec2(blur),uv);
+      return mask.x*mask.y*step(.01,dot(z,r));
+    }
+    vec3 studio(vec3 r,float rough){
+      float b=.012+rough*rough*.64;
+      vec3 c=mix(vec3(.042,.053,.085),vec3(.39,.54,.79),max(0.,r.y));
+      c+=vec3(7,10,14)*strip(r,vec3(1,.65,-.5),vec2(1.2,.12),b);
+      c+=vec3(12,9,6)*strip(r,vec3(-.9,.32,.8),vec2(.085,.62),b);
+      c+=vec3(7)*strip(r,vec3(-.3,1,-.4),vec2(1,.35),b);
+      c+=vec3(4)*strip(r,vec3(.5,.28,1),vec2(.5,.035),b);
+      return mix(c,vec3(.23,.27,.32),rough*rough);
+    }
+    void main(){
+      vec3 view=eye;
+      if(mirror)view.y=2.*ground-view.y;
+      vec3 v=normalize(view-pos),n=normalize(N);
+      if(dot(n,v)<0.)n=-n;
+      float metal=params.x,rough=params.y;
+      float edge=pow(1.-clamp(dot(n,v),0.,1.),5.);
+      vec3 f=mix(mix(vec3(.04),albedo.rgb,metal),vec3(1),edge);
+      vec3 lit=vec3(.19+.11*n.y)
+        +vec3(2.4,2.15,1.9)*max(dot(n,normalize(vec3(-.31,1,.23))),0.)
+        +vec3(.75,1.2,2.)*max(dot(n,normalize(vec3(.75,.6,-.8))),0.);
+      vec3 c=albedo.rgb*((1.-metal)*(1.-f)*lit+params.z*80.)
+        +f*studio(reflect(-v,n),rough);
+      c=clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.);
+      pixel=vec4(pow(c,vec3(1./2.2)),mix(albedo.a,1.,edge));
+    }`);
+  const floor=program(`
+    out vec2 uv;
+    void main(){
+      uv=vec2(gl_VertexID==1?2.:0.,gl_VertexID==2?2.:0.);
+      gl_Position=vec4(uv*2.-1.,0.,1.);
+    }`,camera+`
+    uniform float ground;
+    uniform sampler2D reflection,shade;
+    in vec2 uv;
+    out vec4 pixel;
+    void main(){
+      vec3 ray=basis*vec3((uv*2.-1.)*lens,1.);
+      vec3 c=vec3(.062,.087,.138)+vec3(.11,.14,.19)*max(0.,ray.y);
+      if(ray.y<-.00001){
+        vec2 p=eye.xz+ray.xz*(ground-eye.y)/ray.y;
+        float fall=exp(-.53*dot(p,p));
+        if(fall>.0001){
+          float s=0.;
+          vec3 reflected=vec3(0.);
+          for(int i=0;i<13;i++){
+            float a=float(i)*2.39996;
+            vec2 tap=vec2(cos(a),sin(a))*sqrt(float(i)/13.);
+            s+=textureLod(shade,.5+p*.2+tap*.014,3.).r;
+            reflected+=texture(reflection,uv+tap*vec2(.002,.009)).rgb;
+          }
+          c+=fall*(vec3(.34,.38,.43)*(1.-.84*s/13.)+.31*reflected/13.);
+        }
+      }
+      pixel=vec4(c,1.);
+    }`);
+  function target(size,depth){
+    const fb=gl.createFramebuffer(),tex=gl.createTexture();
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
+    gl.bindTexture(gl.TEXTURE_2D,tex);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,size,size,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,depth?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR);
+    for(const dir of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,dir,gl.CLAMP_TO_EDGE);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
+    if(depth){
+      const rb=gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER,rb);
+      gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,size,size);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,rb);
+    }
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Studio framebuffer unavailable');
+    return {fb,tex,size};
+  }
+  const shade=target(512,false), reflection=target(768,true);
+  const mesh=byId('mesh');
+  const binary=atob(mesh.textContent);
+  const bytes=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+  const opaque=Number(mesh.dataset.opaque), count=bytes.length/32;
+  mesh.remove();
+  if(!count)throw Error('No visible triangles');
+  byId('count').textContent=(count/3).toLocaleString('en-US')+' TRIANGLES';
+  // A fixed cylinder bounds every angle, avoiding a zoom pulse per revolution.
+  const floats=new DataView(bytes.buffer);
+  let radius=0,halfY=0;
+  for(let i=0;i<bytes.length;i+=32){
+    radius=Math.max(radius,Math.hypot(floats.getFloat32(i,true),floats.getFloat32(i+8,true)));
+    halfY=Math.max(halfY,Math.abs(floats.getFloat32(i+4,true)));
+  }
+  const ground=-halfY-.09;
+  const vao=gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER,bytes,gl.STATIC_DRAW);
+  for(const [index,offset] of [0,12,24,28].entries()){
+    const packed=index>=2;
+    gl.enableVertexAttribArray(index);
+    gl.vertexAttribPointer(index,packed?4:3,packed?gl.UNSIGNED_BYTE:gl.FLOAT,packed,32,offset);
+  }
+  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  const TAU=Math.PI*2;
+  let angle=TAU/10,pitch=.15,zoom=1,scale=1;
+  let playing=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let drag=null,dirty=true;
+  const clamp=(n,lo,hi)=>Math.max(lo,Math.min(n,hi));
+  function draw(){
+    const ratio=Math.min(devicePixelRatio,2,1920/innerWidth,1440/innerHeight)*scale;
+    const width=Math.max(1,Math.round(innerWidth*ratio)),height=Math.max(1,Math.round(innerHeight*ratio));
+    if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
+    const s=Math.sin(angle),c=Math.cos(angle),sp=Math.sin(pitch),cp=Math.cos(pitch);
+    const spin=[c,0,s,0,1,0,-s,0,c];
+    const basis=[1,0,0,0,cp,-sp,0,-sp,-cp];
+    const sy=.235,sx=sy*width/height;
+    const distance=Math.max(
+      radius*Math.hypot(cp,1.18/sx)+halfY*sp,
+      radius*cp+halfY*sp+(halfY*cp+radius*sp)*1.26/sy
+    )/zoom;
+    function bind(pass){
+      gl.useProgram(pass.p);
+      const u=pass.u;
+      gl.uniform1f(u.ground,ground);
+      if(u.spin)gl.uniformMatrix3fv(u.spin,false,spin);
+      if(u.eye){
+        gl.uniform3f(u.eye,0,distance*sp,distance*cp);
+        gl.uniformMatrix3fv(u.basis,false,basis);
+        gl.uniform2f(u.lens,sx,sy);
+      }
+    }
+    function begin(t){
+      gl.bindFramebuffer(gl.FRAMEBUFFER,t?t.fb:null);
+      gl.viewport(0,0,t?t.size:width,t?t.size:height);
+      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    }
+    function geometry(mirror){
+      bind(model);
+      gl.uniform1i(model.u.mirror,mirror);
+      gl.enable(gl.DEPTH_TEST);
+      gl.drawArrays(gl.TRIANGLES,0,opaque);
+      if(opaque<count){
+        gl.enable(gl.BLEND);
+        gl.depthMask(false);
+        gl.drawArrays(gl.TRIANGLES,opaque,count-opaque);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
+      gl.disable(gl.DEPTH_TEST);
+    }
+    begin(shade);
+    bind(shadow);
+    gl.drawArrays(gl.TRIANGLES,0,opaque);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D,shade.tex);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    begin(reflection);
+    geometry(true);
+    begin(null);
+    bind(floor);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D,reflection.tex);
+    gl.uniform1i(floor.u.shade,0);
+    gl.uniform1i(floor.u.reflection,1);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    geometry(false);
+    byId('progress').style.width=((angle/TAU%1+1)%1*100)+'%';
+  }
+
+  let last=0,startTime=0,frames=0;
+  function refresh(){
+    dirty=true;
+    last=startTime=frames=0;
+    byId('play').textContent=playing?'Pause':'Play';
+    byId('stats').textContent=playing?'WEBGL 2':'WEBGL 2 · PAUSED';
+  }
+  function frame(time){
+    if(playing&&!drag){
+      if(last)angle=(angle+TAU*Math.min(time-last,100)*Number(byId('speed').value)/24000)%TAU;
+      last=time;
+      dirty=true;
+      if(!startTime)startTime=time;
+      else frames++;
+      if(time-startTime>=1200){
+        const fps=1000*frames/(time-startTime);
+        byId('stats').textContent='WEBGL 2 · '+Math.round(fps)+' FPS';
+        if(fps<26)scale=Math.max(.55,scale-.15);
+        if(fps>53)scale=Math.min(1,scale+.05);
+        frames=0;startTime=time;
+      }
+    }
+    if(dirty){draw();dirty=false}
+    requestAnimationFrame(frame);
+  }
+  byId('play').onclick=()=>{playing=!playing;refresh()};
+  byId('reset').onclick=()=>{angle=TAU/10;pitch=.15;zoom=scale=1;byId('speed').value='1';refresh()};
+  byId('save').onclick=()=>{
+    draw();
+    canvas.toBlob(blob=>{
+      if(!blob)return;
+      const link=document.createElement('a');
+      link.download='Bloo3D-Ray.png';
+      link.href=URL.createObjectURL(blob);
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+    });
+  };
+  canvas.onpointerdown=e=>{
+    if(drag||e.button!==0)return;
+    drag=e;canvas.setPointerCapture(e.pointerId);
+  };
+  canvas.onpointermove=e=>{
+    if(drag?.pointerId!==e.pointerId)return;
+    angle-=(e.clientX-drag.clientX)*.009;
+    pitch=clamp(pitch+(e.clientY-drag.clientY)*.006,.025,1.38);
+    drag=e;dirty=true;
+  };
+  canvas.onlostpointercapture=e=>{if(drag?.pointerId===e.pointerId){drag=null;refresh()}};
+  canvas.onwheel=e=>{e.preventDefault();zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.5,2);dirty=true};
+  addEventListener('keydown',e=>{
+    if(e.code==='Space'&&!e.repeat&&e.target===document.body){e.preventDefault();byId('play').click()}
+  });
+  addEventListener('resize',refresh);
+  document.addEventListener('visibilitychange',refresh);
+  refresh();
+  requestAnimationFrame(frame);
+}
+</script>
+"###
+}

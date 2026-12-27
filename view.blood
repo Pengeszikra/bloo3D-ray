@@ -1,0 +1,44 @@
+namespace ray
+
+// Interleaved GPU stream, 32 bytes per vertex. Recenter before narrowing to
+// f32 so large world offsets never reach the vertex shader.
+fn vertex(mut data: std.bytes.Bytes, p: V, n: V, m: Surface) {
+    for x in [p.x,p.y,p.z,n.x,n.y,n.z] {
+        data.push_u32_le(x.to_f32().to_bits())
+    }
+    for x in [m.color.x,m.color.y,m.color.z] {
+        data.push_byte((std.f64.sqrt(sat(x))*255.0+0.5).to_u8())
+    }
+    for x in [m.alpha,m.metal,m.rough,m.emit/16.0,0.0] {
+        data.push_byte((sat(x)*255.0+0.5).to_u8())
+    }
+}
+
+fn stream(w: World, transparent: bool, mut data: std.bytes.Bytes) {
+    let root = w.nodes[0]
+    let center = mix(root.lo,root.hi,0.5)
+    let factor = 2.0/largest(sub(root.hi,root.lo))
+    for t in w.tris {
+        let m = w.paints[t.mat]
+        if (m.alpha<1.0)!=transparent || m.alpha<=0.0 { continue }
+        let a = scale(sub(t.a,center),factor)
+        vertex(mut data,a,t.na,m)
+        vertex(mut data,add(a,scale(t.e,factor)),t.nb,m)
+        vertex(mut data,add(a,scale(t.f,factor)),t.nc,m)
+    }
+}
+
+fn viewer(w: World) -> std.bytes.Bytes {
+    let data = std.bytes.Bytes.new()
+    stream(w,false,mut data)
+    let opaque = data.len()/32
+    stream(w,true,mut data)
+    let out = std.bytes.Bytes.new()
+    // Only numeric metadata and Base64 enter the page. Never interpolate names,
+    // paths, URLs or executable strings from an input scene.
+    out.push_str("<!doctype html>\n<meta charset=utf-8>\n<script type=application/octet-stream id=mesh data-opaque=$opaque>")
+    out.push_str(std.enc.base64_str(data,.Standard))
+    out.push_str("</script>\n")
+    out.push_str(turntable())
+    out
+}
