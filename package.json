@@ -1,6 +1,6 @@
 {
   "name": "bloo3d-ray",
-  "version": "26.12.27003",
+  "version": "26.12.27004",
   "description": "Render 3Draft scenes to PNG or self-contained WebGL 2 turntables with Blood and WebAssembly.",
   "license": "MIT",
   "author": "Vívó Péter",
