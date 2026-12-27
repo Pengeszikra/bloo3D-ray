@@ -37,6 +37,91 @@ accepts requests under 128 MiB. Use trusted scenes and small previews first.
 For larger stills the native CLI below can use multiple CPU cores.
 Both builds produce the same offline WebGL viewer.
 
+## Shared editor preview
+
+Build Studio once as described below. Keep the executable beside `editor/`.
+The editor needs Node 18+ at runtime. The Blood CLI starts a local Node
+process for the shared mesh editor, commands and HUD. SDL2/OpenGL draws
+the desktop window and receives mesh updates over private pipes. The
+browser build uses the same editor modules with WebGL 2.
+
+```sh
+npm run build:studio
+./bloo3d-ray --edit ../3draft-models/spider-fly-car.3draft
+./bloo3d-ray --edit
+```
+
+With no path, desktop reopens the last successfully loaded or saved file
+recorded in `~/.bloo3d-ray/last.json`, or starts empty. Save before closing.
+Use `/models` to browse the sibling `../3draft-models` checkout or set
+`BLOO3D_MODELS` to another catalog directory. With no checkout, listing
+uses the public GitHub tree. Remote loads require network access.
+`/load spider-fly-car` accepts a catalog name with or without the extension.
+Local files in the working directory are also available by filename.
+
+![Native mesh editor](https://raw.githubusercontent.com/Pengeszikra/bloo3D-ray/main/editor/preview.jpg)
+
+| Input | Editor action |
+| --- | --- |
+| Drag, wheel, left and right sticks | Orbit, zoom, adjust elevation and pan |
+| WASD, RF, [ ] | Navigate around the focus. Use `/fly` for free flight and T to target |
+| Click, Tab or Shift+Tab | Select a mesh, cycle forward or backward |
+| Q then 1 / 2 / 3 | Toggle mesh editing and select points, edges or faces. Shift adds to the selection |
+| G, X/Y/Z, number, Enter | Grab, constrain and confirm. Esc cancels. Drag the gimbal centre, axis handles or rotation rings directly |
+| 0 | Set the pivot at the surface under the pointer |
+| R / S in Q | Rotate / scale the selection. Add an axis and numeric value if needed |
+| E | Toggle selected mesh edges. In Q face mode extrude the selected face |
+| M / V outside Q | Place a box / connect two surface hits with a bar |
+| P / I | Open palette / sample a face. Edit colour, metal, roughness, opacity, emission or smoothing |
+| Shift+click with palette open | Paint a face. Use OBJECT to paint the mesh |
+| Shift+X / Delete, U | Delete geometry or a mesh, undo up to 16 changes |
+| Space, L | Toggle turntable in orbit mode, toggle light |
+| Enter or / | Command line. Type `/help` for a summary |
+| Cmd+S / Ctrl+S | Write a new timestamped copy in the working directory or download in the browser |
+
+Commands include `/new`, `/last`, `/models car`, `/load NAME`, `/save NAME`,
+`/select 0`, `/move x 0.1`, `/rotate y 45`, `/extrude 0.05`,
+`/paint #be253f` (new), `/color #242d40`, `/material metal 0.8`,
+`/home`, `/weather`, `/play` and `/undo`. Repeat a scene replacement to
+discard unsaved edits. Desktop saves refuse to overwrite existing files.
+
+One unit represents a metre. `/scale 1:10 * 2` applies a combined factor of
+0.2 around the pivot. `/size 1:5 * 50cm` sets the longest bounding-box
+dimension of the whole object to 10 cm. Factors bake into vertex coordinates
+in one undo step. There is no live parent-child constraint between objects.
+
+This first subset edits explicit v3 polygon meshes. It preserves other
+document fields without interpreting instance graphs, mechanical constraints
+or animation tracks. Work on copies. The editor operates on individual meshes,
+including members of groups. It uses the existing studio lighting and omits
+embedded pages, area and planet modes, foreign import, SVG and GIF output.
+
+### Portable editor page
+
+```sh
+node editor/web.mjs ../3draft-models/spider-fly-car.3draft car-editor.html
+```
+
+Open the new HTML file directly. Its initial model and controls work offline.
+The browser catalog uses GitHub. `/last` depends on available local storage.
+The ordinary `--view` export remains a presentation viewer. These editor
+tools are part of the checkout and are excluded from the published npm CLI.
+
+### Local MCP
+
+After building Studio, register the local server from the repo root.
+
+```sh
+codex mcp add bloo3d-ray -- node "$PWD/editor/host.mjs" --mcp
+```
+
+The stdio server opens its own live editor window on the graphical desktop.
+Append a local .3draft path after `--mcp` to choose a startup model.
+Use `scene` to inspect the selection, `models` with an optional `filter`
+and `command` with a `line` such as `/move x 1`. Commands can edit the scene,
+read catalog models and write new .3draft files in the process working directory.
+No HTTP service is started. Closing the window ends the session.
+
 ## Native Studio
 
 Build from this checkout with Blood 0.0.25, Node 18+, a C compiler and SDL2.

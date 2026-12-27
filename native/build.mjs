@@ -67,7 +67,7 @@ try {
   if(!cli.includes(hook))throw Error('Missing CLI entry point');
   write('main.blood',cli.replace(hook,hook+'\n'+read('native/dispatch.blood.in')));
   write('desktop.blood',read('native/desktop.blood.in'));
-  write('window.c',shaders()+read('native/window.c'));
+  write('window.c',shaders()+read('native/window.c')+'\n'+read('native/canvas.c'));
   const blood=(...args)=>execFileSync('blood',args,{cwd,stdio:'inherit'});
   blood('check');
   blood('test','--release');

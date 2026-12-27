@@ -1,3 +1,12 @@
+        if args.len()==1 && args[0]=="--canvas" {
+            provide { Desktop } { return Desktop.canvas().to_u8() }
+        }
+        if args.len()>0 && args[0]=="--edit" {
+            if args.len()>2 { return 2 }
+            let path=std.bytes.Bytes.new()
+            if args.len()==2 { path.push_str(args[1]) }
+            provide { Desktop } { return Desktop.edit(path).to_u8() }
+        }
         if args.len()>0 && args[0]=="--studio" {
             if args.len()<2 || args.len()>3 || (args.len()==3 && (args[1]==args[2] || !args[2].ends_with(".png"))) {
                 std.sys.Stdio.eprintln("Usage: bloo3d-ray --studio input.3draft [frame.png]")

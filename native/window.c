@@ -15,6 +15,8 @@
 
 typedef struct { GLuint fbo, texture; int size; } Target;
 static Target shadow_map, mirror;
+static GLuint vao,vbo;
+static float focus[3], editor_distance;
 static GLuint model, backdrop, shadow, rain, toolbar, proof, image;
 static SDL_Window *window;
 static SDL_GLContext context;
@@ -121,7 +123,7 @@ int32_t br_open(const uint8_t *bytes,size_t n,uint64_t opaque,int32_t hidden){
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     if(!proof||!model||!backdrop||!shadow||!rain||!toolbar)goto error;
     if(!target(&shadow_map,512,0)||!target(&mirror,768,1))goto error;
-    GLuint vao,vbo;
+    // Retain the scene VAO for editor overlay switches.
     glGenVertexArrays(1,&vao);
     glBindVertexArray(vao);
     glGenBuffers(1,&vbo);
@@ -262,13 +264,14 @@ uint64_t br_draw(double angle,double pitch,double zoom,double light,double rough
     float sy=.235f,sx=sy*width/height;
     float d=fmaxf(radius*hypotf(cp,1.18f/sx)+half_y*sp,
                   radius*cp+half_y*sp+(half_y*cp+radius*sp)*1.26f/sy)/zoom;
+    if(editor_distance>0)d=editor_distance;
     GLuint programs[]={shadow,model,backdrop};
     for(int i=0;i<3;i++){
         GLuint p=programs[i];
         glUseProgram(p);
         glUniformMatrix3fv(glGetUniformLocation(p,"spin"),1,GL_FALSE,spin);
         glUniformMatrix3fv(glGetUniformLocation(p,"basis"),1,GL_FALSE,basis);
-        glUniform3f(glGetUniformLocation(p,"eye"),0,d*sp,d*cp);
+        glUniform3f(glGetUniformLocation(p,"eye"),focus[0]*c-focus[2]*s,focus[1]+d*sp,focus[0]*s+focus[2]*c+d*cp);
         glUniform2f(glGetUniformLocation(p,"lens"),sx,sy);
         glUniform1f(glGetUniformLocation(p,"ground"),ground);
         glUniform1f(glGetUniformLocation(p,"finish"),rough);
