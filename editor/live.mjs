@@ -40,6 +40,7 @@ const OWN = [
   ['camera', 'Put the camera at `eye`, looking by `yaw` and `pitch` (degrees; 0, 0 looks along -z, positive yaw turns right, positive pitch looks down), or along `look_at`.', schema({ eye: vector('where the camera stands'), look_at: vector('the point it looks at'), yaw: { type: 'number' }, pitch: { type: 'number' } }, ['eye'])],
   ['render', 'A PNG of the view. With hud: true the whole window as the user sees it.', schema({ hud: { type: 'boolean' } }), true],
   ['photo', 'Render the view realistically with the path tracer (light between surfaces, glowing materials as lamps, soft shadows) and write it to Downloads as a PNG. Takes from seconds to minutes; answers when it is done.', schema({ name: string('the file name, without extension'), width: { type: 'integer', minimum: 16, maximum: 8192, description: '16:9 picture, 1280 unless given' }, samples: { type: 'integer', minimum: 1, maximum: 65536, description: 'light paths a pixel, 64 unless given: 4 times as many halve the noise' }, light: { type: 'number', minimum: 0, maximum: 100, description: 'the strength of the studio light, 1 unless given; near 0 only what glows gives light' }, sun: { type: 'object', description: 'open sky in place of the studio', properties: { height: { type: 'number', minimum: -5, maximum: 90, description: 'degrees above the horizon: 3 is sunset, -4 dusk' }, direction: { type: 'number', description: 'degrees, 0 is +z, 90 is +x' } }, required: ['height'], additionalProperties: false }, hdri: string('absolute path of a Radiance .hdr picture all round, in place of the studio'), turn: { type: 'number', description: 'degrees to turn the hdri picture' }, worn: { type: 'number', minimum: 0, maximum: 1, description: 'how used things look: bare metal edges, scratches, dust; 0 (new) unless given. A material can say it itself with wear, scratch and dust' }, raw: { type: 'boolean', description: 'without the denoiser' } })],
+  ['text', 'Put words down as a model of solid block letters (capitals, digits, Hungarian accents, . , : ! ? - _ + / and the apostrophe; a line break starts a new, centred line). They face along `normal` (0, 0, 1 unless given: read from +z). With the name of a text that is there, that one changes: what is not given stays.', schema({ words: string('what it says'), at: vector('the middle of the words'), height: { type: 'number', exclusiveMinimum: 0, description: 'letter height in metres, 1 unless given; the letters are a fifth of it deep' }, normal: vector('the direction they are read from'), up: vector('the way up; the sky unless given'), material: string('a material of the scene; the chosen one unless given'), color: string('#rrggbb, in place of a material'), name: string('the name of the model') }, ['words'])],
   ['area', 'Load a real place (terrain, roads and buildings from OpenStreetMap and Copernicus DEM) into the scene, in metres. The place name goes to those services.', schema({ place: string('the place, and optionally its size, as after /area') }, ['place'])],
   ['open', 'Open a .3draft file in place of the current scene. Unsaved changes are lost unless undone.', schema({ path: string('an absolute path') }, ['path'])],
   ['save', 'Save the scene as the /save command does: into Downloads as NAME.3draft, and into the /load list.', schema({ name: string('the name, without extension') })],
@@ -119,6 +120,15 @@ export class Live {
       }
       this.api.camera({ eye: a.eye, yaw, pitch })
       return this.api.state
+    }
+    if (name === 'text') {
+      const point = (k) => { if (a[k] !== undefined && !(Array.isArray(a[k]) && a[k].length === 3 && a[k].every(Number.isFinite))) throw Error(`${k} is [x, y, z]`) }
+      ;['at', 'normal', 'up'].forEach(point)
+      if (!need('words').trim() || a.words.length > 400) throw Error('words: 1 to 400 characters')
+      if (a.height !== undefined && !(a.height > 0 && a.height < Infinity)) throw Error('height is more than 0')
+      if (a.color !== undefined && !/^#[0-9a-f]{6}$/i.test(a.color)) throw Error('color is #rrggbb')
+      if (a.name !== undefined) need('name')
+      return this.api.text(a)
     }
     if (name === 'photo') {
       const { photograph } = await import('./photo.mjs')

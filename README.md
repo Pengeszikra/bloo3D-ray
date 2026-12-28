@@ -60,6 +60,7 @@ npm run build:studio
 | G G | Move freely |
 | Q, then 1 / 2 / 3 | Edit the mesh: points, lines, faces. The tools are at the left edge |
 | M / V, B, K | Prisms, select an area, ruler |
+| N N, `/text WORDS` | Solid block letters on the face under the cross, or before the camera; Shift+Enter in the box starts a new line, Q and T change the words later |
 | P, I, `,` | Material panel, pipette, wall thickness |
 | U, L, E | Undo, light, edges |
 | Enter | Find an object, or type `/` for a command |
@@ -108,7 +109,7 @@ codex mcp add bloo3d-ray -- "$PWD/bloo3d-ray" --edit --mcp
 ```
 
 The server joins the window that is already open, or opens one. The window stays open when the client leaves.
-Tools: Spider-Paint's modelling steps (`add_box`, `add_mesh`, `extrude_face`, `boolean`, `material`, ...), each one undo step in the window, and `state`, `command`, `camera`, `render` (PNG), `photo` (a path-traced PNG in Downloads), `area`, `open` and `save`.
+Tools: Spider-Paint's modelling steps (`add_box`, `add_mesh`, `extrude_face`, `boolean`, `material`, ...), each one undo step in the window, and `state`, `command`, `camera`, `render` (PNG), `photo` (a path-traced PNG in Downloads), `text` (words as a model: place, size, direction, colour), `area`, `open` and `save`.
 The connection is a private socket in `~/.bloo3d-ray`. There is no network service.
 
 ## Native Studio

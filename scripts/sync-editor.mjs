@@ -23,7 +23,7 @@ const end = html.indexOf('</script>', start)
 let app = html.slice(start, end)
 let page = html.slice(0, start) + html.slice(end)
 
-// What this program leaves out: characters, star maps, vehicles, VR, VV, the blade, words on faces,
+// What this program leaves out: characters, star maps, vehicles, VR, VV, the blade,
 // screens and shaders. A file that holds them still opens, and what the page knows is saved again.
 const off = (name, args) => (app = once(app, `const ${name} = (${args}) => {\n`, `const ${name} = (${args}) => {\n      return;\n`))
 app = once(app, 'createGpu, createGl,', '')
@@ -32,8 +32,6 @@ off('openCharacters', '')
 off('enterPose', '')
 off('ggHumanHere', '')
 off('bladeOn', '')
-off('startText', '')
-off('askText', 'job')
 off('vvSet', 'on')
 app = once(app, 'const setVehicle = (v) => {', 'let keptVehicle = null;\n    const setVehicle = (v) => {\n      return void (keptVehicle = v ?? null);')
 app = once(app, '...(vehicle ? { vehicle } : {}),\n        ...(protos.size', '...(keptVehicle ? { vehicle: keptVehicle } : {}),\n        ...kept,\n        ...(protos.size')
@@ -56,6 +54,10 @@ app = once(app, 'if (!needsThick(o.mesh, paletteMap)) return { mesh: o.mesh, src
       else if (asked?.sig !== thickSig) thinCache.set(o.mesh.faces, (asked = { sig: thickSig, thick: needsThick(o.mesh, paletteMap) }));
       if (!asked.thick) return { mesh: o.mesh, src: null };`)
 app = once(app, 'const thickCache = new WeakMap();', 'const thickCache = new WeakMap(), thinCache = new WeakMap();')
+// letters turned or sized by hand take their frame along too: other words later stand where these do
+app = once(app, 'obj.textFrame = { ...obj.textFrame, origin: obj.textFrame.origin.map((c, i) => c + d[i]) };', 'obj.textFrame = { ...obj.textFrame, origin: obj.textFrame.origin.map((c, i) => c + d[i]) };\n        else obj.textFrame = follow(obj.textFrame, obj.mesh.positions, mesh.positions) ?? obj.textFrame;')
+// /text with the pointer outside the view (a command over MCP): the middle of the picture
+app = once(app, 'const textFrameHere = () => {', 'const textFrameHere = () => textFrameOf(cam ?? (gcam && { ...gcam, at: { x: gcam.size / 2, y: gcam.size / 2 } }));\n    const textFrameOf = (cam) => {')
 // a demo or a tour opens as a plain scene; what marks it as one is kept for the save
 app = once(app, 'const alone = replace || !merge || !had;', "const alone = replace || !merge || !had;\n        if (alone) kept = Object.fromEntries(['demo', 'tour', 'start'].filter((k) => data?.[k] !== undefined).map((k) => [k, data[k]]));")
 app = once(app, '(data.demo === true && (replace', '(false && (replace')
@@ -63,11 +65,11 @@ app = once(app, 'const loadScene = async (data, replace', 'let kept = {};\n    c
 app = once(app, 'const listScenes = (scenes) => void sceneList.push(...scenes.filter((x) => x?.value));', "const listScenes = (scenes) => void sceneList.push(...scenes.filter((x) => x?.value && !/^(story|game|sky):|deep-?sky/.test(x.value)));")
 app = once(app, 'const toggleXr = (...a) => (vrApi', 'const toggleXr = (...a) => true ? undefined : (vrApi')
 
-app = `const { createGpu, createGl } = globalThis.__bridge;\n` + app + `
+app = `import { follow, facing } from '../frame.mjs';\nconst { createGpu, createGl } = globalThis.__bridge;\n` + app + `
     // ---- the native host's door (scripts/sync-editor.mjs)
     {
       const gone = new Set(${JSON.stringify(
-        `demo demo-save tour-save svg gif anim gpu globe flat-earth cube vr sketch prev-sketch clear tint vv keycast cartune proc plot text characters char vehicle walk drive-starship drive-car play seek rec replay import daily`.split(' '),
+        `demo demo-save tour-save svg gif anim gpu globe flat-earth cube vr sketch prev-sketch clear tint vv keycast cartune proc plot characters char vehicle walk drive-starship drive-car play seek rec replay import daily`.split(' '),
       )});
       for (let i = FIND_CMDS.length; i--; ) if (FIND_CMDS[i].names.some((n) => gone.has(n))) FIND_CMDS.splice(i, 1);
       for (const k of ['9', 'h', 'j']) delete KEYMAP[k];
@@ -94,6 +96,35 @@ app = `const { createGpu, createGl } = globalThis.__bridge;\n` + app + `
       toast: (state, text) => cmdToast(state, text),
       redraw: () => redraw(),
       camera: ({ eye, yaw: y = 0, pitch: p = 0 }) => (letGo(), lookFrom(eye, y, p), redraw()),
+      // words as a model, their middle at the point given; the name of a text model that is there: other words, looks or place for it
+      text: ({ words, at, normal, up, height, name, material, color }) => {
+        const m = material === undefined ? null : materials.find((x) => x.name === material);
+        if (material !== undefined && !m) throw Error(\`no material "\${material}"\`);
+        if (editing) leaveEdit();
+        const o = name === undefined ? undefined : allObjects().find((x) => x.name === name);
+        if (o && (o.text === undefined || !o.textFrame)) throw Error(\`"\${name}" is there, and is not a text\`);
+        const text = words.replace(/[ \\t]+$/gm, '').replace(/^\\n+|\\n+$/g, ''), was = o?.textFrame;
+        const axes = normal || up || !was ? facing(normal ?? was?.normal, up) : { right: was.right, up: was.up, normal: was.normal };
+        const flat = { ...axes, origin: [0, 0, 0], height: height ?? was?.height ?? 1, centered: true };
+        const middle = at ?? (was ? textShift(was, textMiddle(o.text, was)).origin : [0, 0, 0]);
+        const frame = { ...textShift(flat, textMiddle(text, flat).map((c) => -c)) };
+        frame.origin = frame.origin.map((c, i) => c + middle[i]);
+        const old = o?.mesh.faces[0], look = m ? { mat: m.name, color: m.color } : color ? { color } : old ? { ...(old.mat ? { mat: old.mat } : {}), color: old.color } : { mat: materials[ui.paint.current].name, color: materials[ui.paint.current].color };
+        const mesh = textLines(text, frame, look);
+        if (!mesh.faces.length) throw Error('no letters in the words: A-Z, 0-9, Hungarian accents and . , : ! ? - _ + / \\' are known');
+        if (o) {
+          const before = { mesh: o.mesh, text: o.text, textFrame: o.textFrame };
+          change(o, mesh);
+          Object.assign(live(o) ?? o, { text, textFrame: frame });
+          history.push(() => has(o) && (change(o, before.mesh), Object.assign(live(o) ?? o, { text: before.text, textFrame: before.textFrame })));
+        } else {
+          const made = create(name ?? \`text-\${shortId()}\`, mesh);
+          Object.assign(live(made) ?? made, { text, textFrame: frame });
+        }
+        redraw();
+        const box = [0, 1, 2].map((i) => mesh.positions.map((q) => q[i])), round = (x) => +x.toFixed(4);
+        return { name: o?.name ?? allObjects().find((x) => x.textFrame === frame)?.name, words: text, faces: mesh.faces.length, min: box.map((b) => round(b.reduce((a, x) => Math.min(a, x)))), max: box.map((b) => round(b.reduce((a, x) => Math.max(a, x)))) };
+      },
       // objects by name, as one undo step: { remove: [names], put: [{ name, mesh, group? }], palette }
       change: ({ remove = [], put = [], palette = [] }) => {
         let fresh = false;
@@ -117,6 +148,10 @@ app = `const { createGpu, createGl } = globalThis.__bridge;\n` + app + `
             const { inst: _i, id, ...kept } = before ?? {};
             const o = { ...kept, id: id ?? uid(name), name, mesh };
             if (group) o.group = group; else delete o.group;
+            if (o.textFrame) {
+              const textFrame = follow(o.textFrame, before.mesh.positions, mesh.positions);
+              if (textFrame) o.textFrame = textFrame; else (delete o.text, delete o.textFrame);
+            }
             restore(o);
             history.push(() => erase(o));
           }

@@ -363,6 +363,16 @@ export function page(P, doc, { scroll, focus, caret }) {
     P.text(ask.value + (focus === ask && caret ? '▏' : ''), x + 9, y + 15, { size: 14 })
     P.hit(ask, x, y, 196, 30)
   }
+  const words = $('textBox')
+  if (shown(words)) {
+    // the words of a text model: the box grows with its lines
+    const w = Math.min(530, W * 0.8), say = words.value + (focus === words && caret ? '▏' : '')
+    const lines = say.split('\n').flatMap((l) => (l ? wrap(P, l, 14, w - 24) : [''])), h = Math.max(1, lines.length) * 19 + 16, x = (W - w) / 2, y = H - 96 - h
+    P.box(x, y, w, h, { fill: '#14160f', r: 6, stroke: TEAL, sw: 1.5 })
+    if (!words.value) P.text(words.placeholder, x + 12, y + 17.5, { size: 13, col: '#757575', max: w - 24 })
+    lines.forEach((l, i) => P.text(l, x + 12, y + 17.5 + i * 19, { size: 14 }))
+    P.hit(words, x, y, w, h)
+  }
   const bool = $('boolq')
   if (shown(bool)) panel(P, bool, W / 2 - 230, H - 72 - 104, 460, { fill: '#121210', line: '#3a382d', r: 6, pad: 10, flex: true })
   finder(P, doc, W, H, focus, caret)

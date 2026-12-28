@@ -1,3 +1,4 @@
+import { follow, facing } from '../frame.mjs';
 const { createGpu, createGl } = globalThis.__bridge;
 
     import { PROCEDURALS, EDGE_PROCEDURALS, VOLUME_PROCEDURALS, PROCEDURAL_DEFAULTS, createTsh, readHands, TSH_BONES, TSH_JOINTS, boolean, health, validate, splitParts, mergeFlat, saw, planeThroughLine, planeThroughTriangle, sectionSegments, moveVertexSet, reshape, outlineOf, faceNormal, project, initKernel,  buildInstances, bounds, orbit as orbitView, makeCamera, ray, pick, pickParts, crosshair, standOn, instantiate, lodLevel, box, merge, textMesh, faceFrame, lathe, bevel, renderView, version, displayVersion, humanoidRig, posed, posedJoints, walkPose, HUMANOID_POSES, boneMatrices, poseLift, galaxyPoints, mul4, skyScene, jointNow, hingeTo, pivotTurn, railNear, springStep, springMesh, carried as carriedBy, holderOf, moveMesh } from './engine/42d8bbd1bf71/index.js';
@@ -5478,6 +5479,7 @@ const { createGpu, createGl } = globalThis.__bridge;
         // a text model that is only moved takes the place its words stand in along
         const d = mesh.positions[0].map((c, i) => c - obj.mesh.positions[0][i]);
         if (mesh.positions.every((q, k) => q.every((c, i) => Math.abs(c - obj.mesh.positions[k][i] - d[i]) < 1e-9))) obj.textFrame = { ...obj.textFrame, origin: obj.textFrame.origin.map((c, i) => c + d[i]) };
+        else obj.textFrame = follow(obj.textFrame, obj.mesh.positions, mesh.positions) ?? obj.textFrame;
       }
       obj.mesh = mesh;
       obj.wire = wire;
@@ -9620,7 +9622,6 @@ const { createGpu, createGl } = globalThis.__bridge;
     const textBox = document.getElementById('textBox');
     let textJob = null;
     const askText = (job) => {
-      return;
       textJob = job;
       textBox.placeholder = job.lathe ? 'segments: 4 or more (Enter again = 7)' : 'text (Enter: make it, Shift+Enter: a new line, Esc: cancel)';
       textBox.value = job.text;
@@ -9663,7 +9664,6 @@ const { createGpu, createGl } = globalThis.__bridge;
       textBox.blur();
     };
     const startText = () => {
-      return;
       const o = editing;
       if (!o) return;
       if (o.text !== undefined) return askText({ fix: o, text: o.text });
@@ -9706,7 +9706,8 @@ const { createGpu, createGl } = globalThis.__bridge;
     // standard distance along the cursor's ray. The letters are TEXT_PX screen pixels high where they are made (whatever
     // the zoom or the scene's size). The same text model as T in edit mode (a double click fixes the words).
     const TEXT_PX = 28;
-    const textFrameHere = () => {
+    const textFrameHere = () => textFrameOf(cam ?? (gcam && { ...gcam, at: { x: gcam.size / 2, y: gcam.size / 2 } }));
+    const textFrameOf = (cam) => {
       if (!cam) return null;
       const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
       const unit = (a) => { const l = Math.hypot(...a) || 1; return a.map((c) => c / l); };
@@ -16820,7 +16821,7 @@ const { createGpu, createGl } = globalThis.__bridge;
   
     // ---- the native host's door (scripts/sync-editor.mjs)
     {
-      const gone = new Set(["demo","demo-save","tour-save","svg","gif","anim","gpu","globe","flat-earth","cube","vr","sketch","prev-sketch","clear","tint","vv","keycast","cartune","proc","plot","text","characters","char","vehicle","walk","drive-starship","drive-car","play","seek","rec","replay","import","daily"]);
+      const gone = new Set(["demo","demo-save","tour-save","svg","gif","anim","gpu","globe","flat-earth","cube","vr","sketch","prev-sketch","clear","tint","vv","keycast","cartune","proc","plot","characters","char","vehicle","walk","drive-starship","drive-car","play","seek","rec","replay","import","daily"]);
       for (let i = FIND_CMDS.length; i--; ) if (FIND_CMDS[i].names.some((n) => gone.has(n))) FIND_CMDS.splice(i, 1);
       for (const k of ['9', 'h', 'j']) delete KEYMAP[k];
       materials = materials.filter((m) => !m.url && !m.procedural);
@@ -16846,6 +16847,35 @@ const { createGpu, createGl } = globalThis.__bridge;
       toast: (state, text) => cmdToast(state, text),
       redraw: () => redraw(),
       camera: ({ eye, yaw: y = 0, pitch: p = 0 }) => (letGo(), lookFrom(eye, y, p), redraw()),
+      // words as a model, their middle at the point given; the name of a text model that is there: other words, looks or place for it
+      text: ({ words, at, normal, up, height, name, material, color }) => {
+        const m = material === undefined ? null : materials.find((x) => x.name === material);
+        if (material !== undefined && !m) throw Error(`no material "${material}"`);
+        if (editing) leaveEdit();
+        const o = name === undefined ? undefined : allObjects().find((x) => x.name === name);
+        if (o && (o.text === undefined || !o.textFrame)) throw Error(`"${name}" is there, and is not a text`);
+        const text = words.replace(/[ \t]+$/gm, '').replace(/^\n+|\n+$/g, ''), was = o?.textFrame;
+        const axes = normal || up || !was ? facing(normal ?? was?.normal, up) : { right: was.right, up: was.up, normal: was.normal };
+        const flat = { ...axes, origin: [0, 0, 0], height: height ?? was?.height ?? 1, centered: true };
+        const middle = at ?? (was ? textShift(was, textMiddle(o.text, was)).origin : [0, 0, 0]);
+        const frame = { ...textShift(flat, textMiddle(text, flat).map((c) => -c)) };
+        frame.origin = frame.origin.map((c, i) => c + middle[i]);
+        const old = o?.mesh.faces[0], look = m ? { mat: m.name, color: m.color } : color ? { color } : old ? { ...(old.mat ? { mat: old.mat } : {}), color: old.color } : { mat: materials[ui.paint.current].name, color: materials[ui.paint.current].color };
+        const mesh = textLines(text, frame, look);
+        if (!mesh.faces.length) throw Error('no letters in the words: A-Z, 0-9, Hungarian accents and . , : ! ? - _ + / \' are known');
+        if (o) {
+          const before = { mesh: o.mesh, text: o.text, textFrame: o.textFrame };
+          change(o, mesh);
+          Object.assign(live(o) ?? o, { text, textFrame: frame });
+          history.push(() => has(o) && (change(o, before.mesh), Object.assign(live(o) ?? o, { text: before.text, textFrame: before.textFrame })));
+        } else {
+          const made = create(name ?? `text-${shortId()}`, mesh);
+          Object.assign(live(made) ?? made, { text, textFrame: frame });
+        }
+        redraw();
+        const box = [0, 1, 2].map((i) => mesh.positions.map((q) => q[i])), round = (x) => +x.toFixed(4);
+        return { name: o?.name ?? allObjects().find((x) => x.textFrame === frame)?.name, words: text, faces: mesh.faces.length, min: box.map((b) => round(b.reduce((a, x) => Math.min(a, x)))), max: box.map((b) => round(b.reduce((a, x) => Math.max(a, x)))) };
+      },
       // objects by name, as one undo step: { remove: [names], put: [{ name, mesh, group? }], palette }
       change: ({ remove = [], put = [], palette = [] }) => {
         let fresh = false;
@@ -16869,6 +16899,10 @@ const { createGpu, createGl } = globalThis.__bridge;
             const { inst: _i, id, ...kept } = before ?? {};
             const o = { ...kept, id: id ?? uid(name), name, mesh };
             if (group) o.group = group; else delete o.group;
+            if (o.textFrame) {
+              const textFrame = follow(o.textFrame, before.mesh.positions, mesh.positions);
+              if (textFrame) o.textFrame = textFrame; else (delete o.text, delete o.textFrame);
+            }
             restore(o);
             history.push(() => erase(o));
           }
