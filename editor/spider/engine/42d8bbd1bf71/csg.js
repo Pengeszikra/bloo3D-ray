@@ -1,3 +1,4 @@
+import { quadBoolean } from '../../../boolean.mjs';
 // Boolean operations on closed solids: union, subtract (a - b) and intersect.
 // A BSP tree per solid (after Evan Wallace's csg.js): polygons are cut by the planes of the other solid
 // and the pieces inside or outside are kept, so every result face stays planar and convex, which is what
@@ -288,6 +289,11 @@ const shiftBy = (m, d) => ({ ...m, positions: m.positions.map((p) => [p[0] + d[0
  * When no try gives a sound solid it throws, so the caller keeps the original.
  */
 const run = (a, b, op) => {
+    if (sound(a) && sound(b)) {
+        const quads = quadBoolean(a, b, op, sound);
+        if (quads)
+            return quads;
+    }
     const first = run0(a, b, op);
     if (sound(first) || !sound(a) || !sound(b))
         return first;

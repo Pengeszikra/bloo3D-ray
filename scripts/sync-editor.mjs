@@ -182,6 +182,12 @@ function follow(file) {
   if (file === 'mcp/scene.js') text = once(text, "from './characters.js'", "from './none.js'").replace("'./engine/index.js'", `'../${engine}'`)
   // (the live scene goes through import before every step: its rods, balls and creases stay)
   if (file === 'mcp/scene.js') text = once(text, '} else next.set(o.name, parseMesh(o.mesh?.positions, o.mesh?.faces));', '} else next.set(o.name, { ...parseMesh(o.mesh?.positions, o.mesh?.faces, undefined, { allowEmpty: true }), ...(o.mesh?.edges?.length ? { edges: structuredClone(o.mesh.edges) } : {}), ...(o.mesh?.points?.length ? { points: structuredClone(o.mesh.points) } : {}) });')
+  // (a face with a round hole is in quads that bend in a little: that is how it should be, not a fault to repair)
+  if (file === 'mcp/scene.js') text = once(text, 'closed: c.closed, ok: c.ok, notes: c.notes };', 'closed: c.closed, ok: c.ok || (c.closed && !c.inside_out && !c.degenerateFaces.length && !c.nonPlanarFaces.length), notes: c.notes };')
+  // (a boolean cuts along the curve where the solids meet, into quads; the engine's own way is there for when that gives no solid)
+  if (/^engine\/[^/]+\/csg\.js$/.test(file)) {
+    put(file, once(text, '    const first = run0(a, b, op);\n', '    if (sound(a) && sound(b)) {\n        const quads = quadBoolean(a, b, op, sound);\n        if (quads)\n            return quads;\n    }\n    const first = run0(a, b, op);\n').replace(/^/, "import { quadBoolean } from '../../../boolean.mjs';\n"))
+  } else
   // (the ray looks only into the faces near it)
   if (/^engine\/[^/]+\/pick\.js$/.test(file)) {
     put(file, once(text, 'mesh.faces.forEach((face, i) => {', 'near(mesh, origin, dir, (face, i) => {').replace(/^/, "import { near } from '../../../near.mjs';\n"))

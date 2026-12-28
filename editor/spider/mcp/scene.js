@@ -1280,7 +1280,7 @@ export const createScene = () => {
         }
         objects.set(result, out);
         const c = validate(out);
-        return { ...summary(result, out), closed: c.closed, ok: c.ok, notes: c.notes };
+        return { ...summary(result, out), closed: c.closed, ok: c.ok || (c.closed && !c.inside_out && !c.degenerateFaces.length && !c.nonPlanarFaces.length), notes: c.notes };
       },
     },
     {

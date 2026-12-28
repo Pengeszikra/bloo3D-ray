@@ -302,3 +302,18 @@ test('the Enter box takes typed text', async () => {
   await escape()
   assert.equal(codeOf(100), 'IntlBackslash')
 })
+test('a boolean leaves quads and a closed solid, one after the other', async () => {
+  const mesh = async (name) => { const m = await call('get_mesh', { name }); return m.mesh ?? m }
+  const corners = async (name) => (await mesh(name)).faces.map((f) => (f.v ?? f).length)
+  await call('add_box', { name: 'wall', size: [4, 1, 4], at: [30, 0, 0] })
+  await call('add_box', { name: 'window', size: [1, 3, 1], at: [30, 0, 0] })
+  const wall = await call('boolean', { a: 'wall', b: 'window', op: 'subtract', name: 'framed' })
+  assert.ok(wall.closed && wall.ok)
+  assert.deepEqual(await corners('framed'), Array(16).fill(4)) // (four round the hole above and below, four sides, four in the hole)
+  const ring = (r, n) => Array.from({ length: n }, (_, i) => [30 + 1.2 + r * Math.cos((i / n) * 2 * Math.PI), 1.2 + r * Math.sin((i / n) * 2 * Math.PI)])
+  await call('add_extrusion', { name: 'drill', polygon: ring(0.4, 24), y: -2, height: 4 })
+  const drilled = await call('boolean', { a: 'framed', b: 'drill', op: 'subtract', name: 'drilled' })
+  assert.ok(drilled.closed && drilled.ok)
+  assert.ok((await corners('drilled')).every((n) => n === 4))
+  await call('delete', { name: 'drilled' }).catch(() => {})
+})
