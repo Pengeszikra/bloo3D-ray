@@ -16894,7 +16894,7 @@ const { createGpu, createGl } = globalThis.__bridge;
             erase(o);
             history.push(() => has(o) || restore(o));
           }
-          for (const { name, mesh, group } of put) {
+          for (const { name, mesh, group, figure } of put) {
             const before = old.get(name);
             const { inst: _i, id, ...kept } = before ?? {};
             const o = { ...kept, id: id ?? uid(name), name, mesh };
@@ -16903,6 +16903,7 @@ const { createGpu, createGl } = globalThis.__bridge;
               const textFrame = follow(o.textFrame, before.mesh.positions, mesh.positions);
               if (textFrame) o.textFrame = textFrame; else (delete o.text, delete o.textFrame);
             }
+            if (figure) o.figure = figure;
             restore(o);
             history.push(() => erase(o));
           }

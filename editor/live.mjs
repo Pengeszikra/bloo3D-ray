@@ -30,7 +30,8 @@ export async function proxy(path) {
 }
 
 // ---- the tools
-const MODEL = 'add_box add_extrusion add_mesh transform instance place_on group ungroup get_mesh extrude_face move_vertices boolean recolor material thicken crease curve_edges bake_thickness remove clear list inspect sense sensing'.split(' ')
+// (style_character needs the instances a model step does not keep here: add_character with replace: true does its work)
+const MODEL = 'add_box add_extrusion add_mesh transform instance place_on group ungroup get_mesh extrude_face move_vertices boolean recolor material thicken crease curve_edges bake_thickness remove clear list inspect sense sensing add_character character_words'.split(' ')
 const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 const string = (description) => ({ type: 'string', description })
 const vector = (description) => ({ type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description })
@@ -54,7 +55,7 @@ export function difference(before, after) {
   const old = new Map(before.objects.map((o) => [o.name, o])), now = new Set(after.objects.map((o) => o.name))
   const counts = new Map()
   for (const o of before.objects) counts.set(o.name, (counts.get(o.name) ?? 0) + 1)
-  const put = after.objects.filter((o) => !old.has(o.name) || !same(old.get(o.name).mesh, o.mesh) || (old.get(o.name).group ?? '') !== (o.group ?? '')).map(({ name, mesh, group }) => ({ name, mesh, group }))
+  const put = after.objects.filter((o) => !old.has(o.name) || !same(old.get(o.name).mesh, o.mesh) || (old.get(o.name).group ?? '') !== (o.group ?? '') || !same(old.get(o.name).figure, o.figure)).map(({ name, mesh, group, figure }) => ({ name, mesh, group, figure }))
   const remove = [...old.keys()].filter((n) => !now.has(n))
   const twice = [...remove, ...put.map((o) => o.name)].find((n) => counts.get(n) > 1)
   if (twice) throw Error(`two objects are named "${twice}": rename one first`)

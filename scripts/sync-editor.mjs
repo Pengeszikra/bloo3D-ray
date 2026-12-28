@@ -23,7 +23,7 @@ const end = html.indexOf('</script>', start)
 let app = html.slice(start, end)
 let page = html.slice(0, start) + html.slice(end)
 
-// What this program leaves out: characters, star maps, vehicles, VR, VV, the blade,
+// What this program leaves out: the characters' own panel (MCP and editor/figure.mjs make them), star maps, vehicles, VR, VV, the blade,
 // screens and shaders. A file that holds them still opens, and what the page knows is saved again.
 const off = (name, args) => (app = once(app, `const ${name} = (${args}) => {\n`, `const ${name} = (${args}) => {\n      return;\n`))
 app = once(app, 'createGpu, createGl,', '')
@@ -143,7 +143,7 @@ app = `import { follow, facing } from '../frame.mjs';\nconst { createGpu, create
             erase(o);
             history.push(() => has(o) || restore(o));
           }
-          for (const { name, mesh, group } of put) {
+          for (const { name, mesh, group, figure } of put) {
             const before = old.get(name);
             const { inst: _i, id, ...kept } = before ?? {};
             const o = { ...kept, id: id ?? uid(name), name, mesh };
@@ -152,6 +152,7 @@ app = `import { follow, facing } from '../frame.mjs';\nconst { createGpu, create
               const textFrame = follow(o.textFrame, before.mesh.positions, mesh.positions);
               if (textFrame) o.textFrame = textFrame; else (delete o.text, delete o.textFrame);
             }
+            if (figure) o.figure = figure;
             restore(o);
             history.push(() => erase(o));
           }
@@ -179,7 +180,7 @@ function follow(file) {
   if (seen.has(file)) return
   seen.add(file)
   let text = read(file)
-  if (file === 'mcp/scene.js') text = once(text, "from './characters.js'", "from './none.js'").replace("'./engine/index.js'", `'../${engine}'`)
+  if (file === 'mcp/scene.js') text = text.replace("'./engine/index.js'", `'../${engine}'`)
   // (the live scene goes through import before every step: its rods, balls and creases stay)
   if (file === 'mcp/scene.js') text = once(text, '} else next.set(o.name, parseMesh(o.mesh?.positions, o.mesh?.faces));', '} else next.set(o.name, { ...parseMesh(o.mesh?.positions, o.mesh?.faces, undefined, { allowEmpty: true }), ...(o.mesh?.edges?.length ? { edges: structuredClone(o.mesh.edges) } : {}), ...(o.mesh?.points?.length ? { points: structuredClone(o.mesh.points) } : {}) });')
   // (a face with a round hole is in quads that bend in a little: that is how it should be, not a fault to repair)
@@ -194,16 +195,12 @@ function follow(file) {
   } else put(file, text)
   for (const [, spec] of text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"](\.[^'"]+)['"]/g)) {
     const next = relative(from, resolve(from, dirname(file), spec))
-    if (next !== 'mcp/none.js') follow(next)
+    follow(next)
   }
 }
 const engine = `engine/${readdirSync(join(from, 'engine'))[0]}/index.js`
 for (const [, spec] of app.matchAll(/(?:^|\n)\s*import\b[^;'"]*?\bfrom\s*['"]\.\/([^'"]+)['"]/g)) follow(spec)
 for (const file of ['src/organic/worker.js', 'src/derive/worker.js', 'src/md/markdown.js', 'src/md/help.js', 'src/area/area.js', 'mcp/scene.js', 'bin/headless-dom.mjs']) follow(file)
-put('mcp/none.js', `// Characters are not part of this program.
-export const figureOf = () => null, wordsOf = () => '', figurePrototypes = () => ({}), characterWords = () => ''
-export const FIGURE_EXAMPLE = {}, FIGURE_BRIEF = '', characterWordsTool = { description: '', inputSchema: { type: 'object' } }
-`)
 put('app.mjs', app)
 put('page.html', page)
 // the help, without the chapters of what is not here
