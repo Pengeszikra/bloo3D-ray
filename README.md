@@ -80,7 +80,7 @@ The library is the sibling `../3draft-models` checkout, `BLOO3D_MODELS`, or the 
 Closing the window asks first when something has changed since the last save.
 Settings and saved scenes live in `~/.bloo3d-ray`.
 
-Left out: characters, web page textures, shader materials, stories, sky scenes, VR and import of foreign formats.
+Left out: the character panel, web page textures, shader materials, stories, sky scenes, VR and import of foreign formats.
 Materials of those kinds show their base colour and are kept when the scene is saved.
 Linux still opens the earlier, smaller editor (`editor/host.mjs`).
 
@@ -108,7 +108,7 @@ codex mcp add bloo3d-ray -- "$PWD/bloo3d-ray" --edit --mcp
 ```
 
 The server joins the window that is already open, or opens one. The window stays open when the client leaves.
-Tools: Spider-Paint's modelling steps (`add_box`, `add_mesh`, `extrude_face`, `boolean`, `material`, ...), each one undo step in the window, and `state`, `command`, `camera`, `render` (PNG), `photo` (a path-traced PNG in Downloads), `area`, `open` and `save`.
+Tools: Spider-Paint's modelling steps (`add_box`, `add_mesh`, `extrude_face`, `boolean`, `material`, ...) and its people (`add_character`, `character_words`), each one undo step in the window, and `state`, `command`, `camera`, `render` (PNG), `photo` (a path-traced PNG in Downloads), `area`, `open` and `save`.
 The connection is a private socket in `~/.bloo3d-ray`. There is no network service.
 
 ## Native Studio
@@ -170,6 +170,26 @@ curl -fL https://raw.githubusercontent.com/Pengeszikra/3draft-models/aa37903406a
 
 If the model library is already checked out next door, skip the download
 and pass `../3draft-models/spider-fly-car.3draft` directly.
+
+## Models from text
+
+`--build` makes a `.3draft` scene from a short recipe: solids, loops, pieces of one's own, mirrors. It is Blood alone and works in the plain CLI build. [KIT.md](KIT.md) lists the words.
+
+```sh
+./bloo3d-ray --build station.kit station.3draft
+```
+
+## People
+
+Spider-Paint's figure generator is part of the checkout. It makes scenes the renderer reads.
+
+```sh
+node editor/figure.mjs 'burly bomber-olive jeans pose-crossed' guard.3draft
+node editor/figure.mjs --cast cast.json people --rig
+node editor/figure.mjs --words
+```
+
+`cast.json` holds `{ "name": "words" }`. `--rig` writes the skeleton and the weights of every point into `metadata.rig`, for programs that move a `pose-stand` figure.
 
 ## Path tracing
 

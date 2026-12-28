@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { BUILTIN_MATERIALS, MATERIAL_KEYS } from './materials.js';
 import { resolve, relative, isAbsolute, extname } from 'node:path';
 import { PROCEDURALS, skyScene, SKY_TYPES, box, extrude, extrudeFace, moveVertices, faceNormal, faceCenter, merge, rotate, bounds, makeCamera, orbit, pick, ray as camRay, renderView, renderSheet, validate, boolean, VIEW_ORDER, triangulate, makeJoint, jointNow, hingeTo, pivotTo, railTo, carried, moveMesh, springMesh, instantiate } from '../engine/42d8bbd1bf71/index.js';
-import { figureOf, wordsOf, figurePrototypes, FIGURE_EXAMPLE, FIGURE_BRIEF, characterWords, characterWordsTool } from './none.js';
+import { figureOf, wordsOf, figurePrototypes, FIGURE_EXAMPLE, FIGURE_BRIEF, characterWords, characterWordsTool } from './characters.js';
 import { vvFill, sphereOf, meshRaycast } from '../src/vv/vv.mjs';
 import { PLOT_TYPES } from '../src/plot.js';
 import { setCrease, addControls, dropControls, isCrease } from '../src/spline.js';

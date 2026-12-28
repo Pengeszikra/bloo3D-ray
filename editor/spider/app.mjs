@@ -16864,11 +16864,12 @@ const { createGpu, createGl } = globalThis.__bridge;
             erase(o);
             history.push(() => has(o) || restore(o));
           }
-          for (const { name, mesh, group } of put) {
+          for (const { name, mesh, group, figure } of put) {
             const before = old.get(name);
             const { inst: _i, id, ...kept } = before ?? {};
             const o = { ...kept, id: id ?? uid(name), name, mesh };
             if (group) o.group = group; else delete o.group;
+            if (figure) o.figure = figure;
             restore(o);
             history.push(() => erase(o));
           }

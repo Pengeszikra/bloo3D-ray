@@ -1,0 +1,710 @@
+namespace ray
+
+// --build recipe.kit out.3draft: a model from a short text. A line is one word and its numbers; numbers may be
+// expressions without spaces (i*2.4-1, sin(a*30), rnd(i)). Metres, y up. KIT.md lists the words.
+
+struct Recipe { line: u64, why: str }
+
+@derive(Copy)
+struct Place { x: V, y: V, z: V, o: V }
+fn frame_point(f: Place,p: V) -> V { add(f.o,frame_way(f,p)) }
+fn frame_way(f: Place,p: V) -> V { add(add(scale(f.x,p.x),scale(f.y,p.y)),scale(f.z,p.z)) }
+
+struct KitMat { name: str, color: str, props: Vec<(str,f64)> }
+struct KitPart { name: str, pos: Vec<V>, faces: Vec<Vec<u64>>, mats: Vec<u64> }
+struct Kit {
+    lines: Vec<Vec<str>>, close: Vec<u64>, defs: Map<str,u64>, mats: Vec<KitMat>, slots: Map<str,u64>,
+    parts: Vec<KitPart>, named: Map<str,u64>, part: u64, marks: Vec<str>, name: str, depth: u64,
+    texts: Vec<(str,str)> // $names of the running defs, the innermost last
+}
+
+const BLOCKS: [str; 9] = ["for","if","def","at","turn","size","mirror","loft","group"]
+
+fn kit_read(text: str) -> Kit fails { Recipe } {
+    let k = Kit { lines:[],close:[],defs:Map.new(),mats:[],slots:Map.new(),parts:[],named:Map.new(),part:0,marks:[],name:"scene",depth:0,texts:[] }
+    let open: Vec<u64> = []
+    let n: u64 = 0
+    for raw in text.lines() {
+        n += 1
+        let code = raw.split("//")[0].trim()
+        let words: Vec<str> = []
+        for w in code.split(" ") { if !w.trim().is_empty() { words.push(w.trim()) } }
+        k.close.push(0)
+        if !words.is_empty() {
+            for b in BLOCKS { if words[0]==b { open.push(n-1) } }
+            if words[0]=="end" {
+                let at = open.pop() catch { _ => fail Recipe { line:n,why:"an end too many" } }
+                k.close[at] = n-1
+                if k.lines[at][0]=="def" {
+                    if k.lines[at].len()<2 { fail Recipe { line:at+1,why:"def needs a name" } }
+                    k.defs.insert(k.lines[at][1].clone(),at)
+                }
+            }
+        }
+        k.lines.push(move words)
+    }
+    if open.len()>0 { fail Recipe { line:open[open.len()-1]+1,why:"no end for this block" } }
+    k
+}
+
+// ---- numbers
+struct Reader { text: str, at: u64, line: u64 }
+fn kit_number(text: str,vars: Map<str,f64>,line: u64) -> f64 fails { Recipe } {
+    let s = Reader { text:text.clone(),at:0,line }
+    let x = sum_of(mut s,vars)?
+    if s.at!=text.len() { fail Recipe { line,why:"cannot read the number $text" } }
+    x
+}
+fn peek(s: Reader) -> u8 { if s.at<s.text.len() { s.text.byte(s.at) } else { 0 } }
+fn sum_of(mut s: Reader,vars: Map<str,f64>) -> f64 fails { Recipe } {
+    let x = product_of(mut s,vars)?
+    loop {
+        let c = peek(s)
+        if c=='+' { s.at+=1; x += product_of(mut s,vars)? }
+        else if c=='-' { s.at+=1; x -= product_of(mut s,vars)? }
+        else { break }
+    }
+    x
+}
+fn product_of(mut s: Reader,vars: Map<str,f64>) -> f64 fails { Recipe } {
+    let x = value_of(mut s,vars)?
+    loop {
+        let c = peek(s)
+        if c=='*' { s.at+=1; x *= value_of(mut s,vars)? }
+        else if c=='/' { s.at+=1; x /= value_of(mut s,vars)? }
+        else if c=='%' {
+            s.at+=1
+            let m = value_of(mut s,vars)?
+            x -= m*std.f64.floor(x/m)
+        } else { break }
+    }
+    x
+}
+fn letter(c: u8) -> bool { (c>='a' && c<='z') || (c>='A' && c<='Z') || c=='_' }
+fn digit(c: u8) -> bool { (c>='0' && c<='9') || c=='.' }
+fn value_of(mut s: Reader,vars: Map<str,f64>) -> f64 fails { Recipe } {
+    let c = peek(s)
+    if c=='-' { s.at+=1; return 0.0-value_of(mut s,vars)? }
+    if c=='(' {
+        s.at+=1
+        let x = sum_of(mut s,vars)?
+        if peek(s)!=')' { fail Recipe { line:s.line,why:"a ) is missing in ${s.text}" } }
+        s.at+=1
+        return x
+    }
+    let from = s.at
+    if digit(c) {
+        while digit(peek(s)) { s.at+=1 }
+        let word = s.text[from..s.at]
+        return std.num.parse_f64(word) catch { _ => fail Recipe { line:s.line,why:"not a number: $word" } }
+    }
+    while letter(peek(s)) || (digit(peek(s)) && peek(s)!='.') { s.at+=1 }
+    let word = s.text[from..s.at]
+    if peek(s)=='(' {
+        s.at+=1
+        let x = sum_of(mut s,vars)?
+        if peek(s)!=')' { fail Recipe { line:s.line,why:"a ) is missing in ${s.text}" } }
+        s.at+=1
+        let rad = x*std.f64.PI/180.0
+        return match word {
+            "sin" => std.f64.sin(rad)
+            "cos" => std.f64.cos(rad)
+            "abs" => std.f64.abs(x)
+            "floor" => std.f64.floor(x)
+            "sqrt" => std.f64.sqrt(x)
+            // 0 to 1, the same for the same number every time
+            "rnd" => { let q = std.f64.sin(x*127.1+311.7)*43758.5453; q-std.f64.floor(q) }
+            _ => fail Recipe { line:s.line,why:"unknown function $word" }
+        }
+    }
+    if vars.lookup(word) is .Some(x) { return x }
+    fail Recipe { line:s.line,why:"unknown name \"$word\" in ${s.text}" }
+}
+
+// ---- materials: side, side/top, and a shade: M, M+ (lighter), M- (darker); every shade is a paint of its own
+fn kit_mat(mut k: Kit,name: str,line: u64) -> u64 fails { Recipe } {
+    if k.slots.lookup(name) is .Some(i) { return i }
+    if name.ends_with("+") || name.ends_with("-") {
+        let base: str = name[0..name.len()-1].clone()
+        let i = kit_mat(mut k,base,line)?
+        let c = std.enc.hex_decode_vec(k.mats[i].color[1..7]) catch { _ => fail Recipe { line,why:"bad colour" } }
+        let up = name.ends_with("+")
+        let color = "#"
+        let digits = "0123456789abcdef"
+        for x in c {
+            let y = if up { x.to_f64()+(255.0-x.to_f64())*0.10 } else { x.to_f64()*0.88 }
+            let b = std.f64.round(y).to_u64()
+            color.push(digits[(b/16)..(b/16+1)])
+            color.push(digits[(b%16)..(b%16+1)])
+        }
+        let props = k.mats[i].props.clone()
+        k.mats.push(KitMat { name:name.clone(),color,props })
+        k.slots.insert(name.clone(),k.mats.len()-1)
+        return k.mats.len()-1
+    }
+    fail Recipe { line,why:"unknown material $name" }
+}
+fn kit_pair(mut k: Kit,text: str,line: u64) -> (u64,u64) fails { Recipe } {
+    let both = text.split("/")
+    let a = kit_mat(mut k,both[0],line)?
+    let b = if both.len()>1 { kit_mat(mut k,both[1],line)? } else { a }
+    (a,b)
+}
+
+// ---- solids: closed, turned outward by their own volume, so a recipe never thinks about winding
+fn kit_solid(mut k: Kit,f: Place,pts: Vec<V>,faces: Vec<Vec<u64>>,mats: Vec<u64>) {
+    let at = k.part
+    let base = k.parts[at].pos.len()
+    let mid = gray(0.0)
+    let world: Vec<V> = []
+    for p in pts { let q = frame_point(f,p); world.push(q); mid = add(mid,q) }
+    mid = scale(mid,1.0/pts.len().to_f64())
+    let volume = 0.0
+    for face in faces {
+        for i in 2..face.len() { volume += dot(sub(world[face[0]],mid),cross(sub(world[face[i-1]],mid),sub(world[face[i]],mid))) }
+    }
+    for p in world { k.parts[at].pos.push(p) }
+    for i in 0..faces.len() {
+        let one: Vec<u64> = []
+        let n = faces[i].len()
+        for j in 0..n { one.push(base+(if volume<0.0 { faces[i][n-1-j] } else { faces[i][j] })) }
+        k.parts[at].faces.push(move one)
+        k.parts[at].mats.push(mats[i])
+    }
+}
+// Rings of the same length joined into a skin; strips: a material for every side of the ring.
+fn kit_loft(mut k: Kit,f: Place,rings: Vec<Vec<V>>,strips: Vec<u64>,first: u64,last: u64,closed: bool) {
+    let pts: Vec<V> = []
+    let faces: Vec<Vec<u64>> = []
+    let mats: Vec<u64> = []
+    let n = rings[0].len()
+    let m = rings.len()
+    for r in rings { for p in r { pts.push(p) } }
+    for j in 0..(if closed { m } else { m-1 }) {
+        for i in 0..n {
+            let a = j*n+i
+            let b = j*n+(i+1)%n
+            let c = ((j+1)%m)*n+(i+1)%n
+            let d = ((j+1)%m)*n+i
+            let far = dot(sub(pts[a],pts[d]),sub(pts[a],pts[d]))<1e-12
+            let near = dot(sub(pts[b],pts[c]),sub(pts[b],pts[c]))<1e-12
+            if far && near { continue }
+            // a bent side is two triangles, so the renderer and the ink lines see the same fold
+            let u = cross(sub(pts[b],pts[a]),sub(pts[d],pts[a]))
+            let off = std.f64.abs(dot(unit(u),sub(pts[c],pts[a])))
+            if dot(u,u)>1e-16 && off>0.002 {
+                faces.push([a,b,c])
+                faces.push([a,c,d])
+                mats.push(strips[i%strips.len()])
+            } else { faces.push([a,b,c,d]) }
+            mats.push(strips[i%strips.len()])
+        }
+    }
+    if !closed {
+        let low: Vec<u64> = []
+        let high: Vec<u64> = []
+        for i in 0..n { low.push(n-1-i); high.push((m-1)*n+i) }
+        faces.push(move low)
+        mats.push(first)
+        faces.push(move high)
+        mats.push(last)
+    }
+    kit_solid(mut k,f,pts,faces,mats)
+}
+fn kit_turned(a: str,p: V) -> V { // from "along y" to an axis
+    if a=="x" { v(p.y,p.z,p.x) } else if a=="z" { v(p.x,0.0-p.z,p.y) } else { p }
+}
+fn round_ring(r: f64,h: f64,n: u64,a: str,c: V) -> Vec<V> {
+    let out: Vec<V> = []
+    for i in 0..n {
+        let t = (i.to_f64()+0.5)/n.to_f64()*2.0*std.f64.PI
+        out.push(add(c,kit_turned(a,v(std.f64.cos(t)*r,h,std.f64.sin(t)*r))))
+    }
+    out
+}
+fn oct_ring(x: f64,z: f64,w: f64,d: f64,b: f64,y: f64) -> Vec<V> {
+    let a = w/2.0
+    let c = d/2.0
+    [v(x+a,y,z-c+b),v(x+a,y,z+c-b),v(x+a-b,y,z+c),v(x-a+b,y,z+c),v(x-a,y,z+c-b),v(x-a,y,z-c+b),v(x-a+b,y,z-c),v(x+a-b,y,z-c)]
+}
+fn rect_ring(x: f64,z: f64,w: f64,d: f64,y: f64) -> Vec<V> {
+    [v(x+w/2.0,y,z-d/2.0),v(x+w/2.0,y,z+d/2.0),v(x-w/2.0,y,z+d/2.0),v(x-w/2.0,y,z-d/2.0)]
+}
+
+fn turned_frame(f: Place,a: str,degrees: f64) -> Place {
+    let t = degrees*std.f64.PI/180.0
+    let c = std.f64.cos(t)
+    let s = std.f64.sin(t)
+    let r = if a=="x" { (v(1.0,0.0,0.0),v(0.0,c,s),v(0.0,0.0-s,c)) }
+        else if a=="z" { (v(c,s,0.0),v(0.0-s,c,0.0),v(0.0,0.0,1.0)) }
+        else { (v(c,0.0,0.0-s),v(0.0,1.0,0.0),v(s,0.0,c)) }
+    Place { x:frame_way(f,r.0),y:frame_way(f,r.1),z:frame_way(f,r.2),o:f.o }
+}
+
+fn kit_part(mut k: Kit,name: str) {
+    if k.named.lookup(name) is .Some(i) { k.part = i; return }
+    k.parts.push(KitPart { name:name.clone(),pos:[],faces:[],mats:[] })
+    k.part = k.parts.len()-1
+    k.named.insert(name.clone(),k.part)
+}
+
+fn kit_run(mut k: Kit,from: u64,to: u64,mut vars: Map<str,f64>,f: Place) fails { Recipe } {
+    let i = from
+    while i<to {
+        let words = kit_words(k,k.lines[i])
+        let next = if !words.is_empty() && k.close[i]>0 { k.close[i]+1 } else { i+1 }
+        if !words.is_empty() && words[0]!="end" { kit_step(mut k,i,words,mut vars,f)? }
+        i = next
+    }
+}
+
+// $name stands for a word given to a def, also inside side/top and as $name+
+fn kit_words(k: Kit,line: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line {
+        if !w.contains("$$") || line[0]=="def" { out.push(w.clone()); continue }
+        let word = w.clone()
+        let i = k.texts.len()
+        while i>0 {
+            i -= 1
+            word = word.replace(k.texts[i].0,k.texts[i].1)
+        }
+        out.push(move word)
+    }
+    out
+}
+
+fn kit_step(mut k: Kit,i: u64,w: Vec<str>,mut vars: Map<str,f64>,f: Place) fails { Recipe } {
+    let line = i+1
+    let op = w[0].clone()
+    let end = k.close[i]
+    // the numbers of the line (words that are none stand as 0 here and are read by name below)
+    let names: u64 = match op {
+        "box" | "ball" | "frustum" | "plates" | "rail" | "face" | "tube" | "walk" | "spot" | "let" | "mark" => 2
+        "cyl" | "ring" | "slab" | "sign" | "turn" => if op=="turn" { 2 } else { 3 }
+        "for" => 2
+        "scene" | "part" | "mat" | "def" | "loft" | "strip" | "group" | "mirror" => w.len()
+        _ => 1
+    }
+    if k.defs.lookup(op) is .Some(at) { return kit_call(mut k,at,w,vars,f,line)? }
+    let a: Vec<f64> = []
+    for j in names..w.len() { a.push(kit_number(w[j],vars,line)?) }
+    let least: u64 = match op {
+        "box" => 6
+        "frustum" => 8
+        "ball" => 4
+        "cyl" => 5
+        "ring" => 6
+        "tube" => 8
+        "plates" => 13
+        "rail" => 6
+        "face" => 9
+        "slab" => 8
+        "sign" => 6
+        "at" => 3
+        "size" => 1
+        "for" => 2
+        "door" | "solid" => 4
+        "walk" => 4
+        "spot" => 3
+        "lamp" => 4
+        "let" | "if" | "turn" => 1
+        "mat" => 0
+        _ => 0
+    }
+    if a.len()<least || w.len()<names { fail Recipe { line,why:"$op needs more: $least numbers" } }
+    match op {
+        "scene" => k.name = w[1].clone()
+        "part" | "group" => {
+            if op=="part" { kit_part(mut k,w[1]) } else { kit_run(mut k,i+1,end,mut vars,f)? }
+        }
+        "mat" => {
+            if w.len()<3 || w[2].len()!=7 { fail Recipe { line,why:"mat NAME #rrggbb [metal=] [rough=] [emit=] [alpha=]" } }
+            let props: Vec<(str,f64)> = []
+            for j in 3..w.len() {
+                let kv = w[j].split("=")
+                if kv.len()!=2 { fail Recipe { line,why:"expected name=number: ${w[j]}" } }
+                props.push((kv[0].clone(),kit_number(kv[1],vars,line)?))
+            }
+            k.mats.push(KitMat { name:w[1].clone(),color:w[2].clone(),props })
+            k.slots.insert(w[1].clone(),k.mats.len()-1)
+        }
+        "let" => vars.insert(w[1].clone(),a[0])
+        "def" => {}
+        "if" => if a[0]>0.0 { kit_run(mut k,i+1,end,mut vars,f)? }
+        "for" => {
+            let x = a[0]
+            while x<a[1] {
+                vars.insert(w[1].clone(),x)
+                kit_run(mut k,i+1,end,mut vars,f)?
+                x += if a.len()>2 { a[2] } else { 1.0 }
+            }
+        }
+        "at" => {
+            let g = f
+            g.o = frame_point(f,v(a[0],a[1],a[2]))
+            if a.len()>3 { g = turned_frame(g,"y",a[3]) }
+            kit_run(mut k,i+1,end,mut vars,g)?
+        }
+        "turn" => kit_run(mut k,i+1,end,mut vars,turned_frame(f,w[1],a[0]))?
+        "size" => {
+            let sy = if a.len()>2 { a[1] } else { a[0] }
+            let sz = if a.len()>2 { a[2] } else { a[0] }
+            kit_run(mut k,i+1,end,mut vars,Place { x:scale(f.x,a[0]),y:scale(f.y,sy),z:scale(f.z,sz),o:f.o })?
+        }
+        "mirror" => {
+            kit_run(mut k,i+1,end,mut vars,f)?
+            let g = f
+            if w[1]=="x" { g.x = scale(f.x,-1.0) } else { g.z = scale(f.z,-1.0) }
+            kit_run(mut k,i+1,end,mut vars,g)?
+        }
+        "box" => {
+            let (side,top) = kit_pair(mut k,w[1],line)?
+            let b = if a.len()>6 { a[6] } else { 0.0 }
+            let rings: Vec<Vec<V>> = []
+            if b>0.0 {
+                rings.push(oct_ring(a[0],a[2],a[3]-2.0*b,a[5]-2.0*b,b*0.6,a[1]))
+                rings.push(oct_ring(a[0],a[2],a[3],a[5],b,a[1]+b))
+                rings.push(oct_ring(a[0],a[2],a[3],a[5],b,a[1]+a[4]-b))
+                rings.push(oct_ring(a[0],a[2],a[3]-2.0*b,a[5]-2.0*b,b*0.6,a[1]+a[4]))
+            } else {
+                rings.push(rect_ring(a[0],a[2],a[3],a[5],a[1]))
+                rings.push(rect_ring(a[0],a[2],a[3],a[5],a[1]+a[4]))
+            }
+            kit_loft(mut k,f,rings,[side],side,top,false)
+        }
+        "frustum" => { // x y z  w h d  top-w top-d  [shift-x shift-z]
+            let (side,top) = kit_pair(mut k,w[1],line)?
+            let ox = if a.len()>8 { a[8] } else { 0.0 }
+            let oz = if a.len()>9 { a[9] } else { 0.0 }
+            kit_loft(mut k,f,[rect_ring(a[0],a[2],a[3],a[5],a[1]),rect_ring(a[0]+ox,a[2]+oz,a[6],a[7],a[1]+a[4])],[side],side,top,false)
+        }
+        "cyl" => { // axis  x y z  r h  [n]  [r2]
+            let (side,top) = kit_pair(mut k,w[1],line)?
+            let n = if a.len()>5 { a[5].to_u64() } else { 10 }
+            let c = v(a[0],a[1],a[2])
+            let r2 = if a.len()>6 { a[6] } else { a[3] }
+            kit_loft(mut k,f,[round_ring(a[3],0.0,n,w[2],c),round_ring(r2,a[4],n,w[2],c)],[side],top,top,false)
+        }
+        "ring" => { // axis  x y z  inner outer h  [n]
+            let (side,top) = kit_pair(mut k,w[1],line)?
+            let n = if a.len()>6 { a[6].to_u64() } else { 12 }
+            let c = v(a[0],a[1],a[2])
+            let rings: Vec<Vec<V>> = []
+            for j in 0..n {
+                let t = (j.to_f64()+0.5)/n.to_f64()*2.0*std.f64.PI
+                let one: Vec<V> = []
+                for q in 0..4u64 {
+                    let r = if q==0 || q==3 { a[4] } else { a[3] }
+                    let h = if q<2 { 0.0 } else { a[5] }
+                    one.push(add(c,kit_turned(w[2],v(std.f64.cos(t)*r,h,std.f64.sin(t)*r))))
+                }
+                rings.push(move one)
+            }
+            kit_loft(mut k,f,rings,[top,side,top,side],side,side,true)
+        }
+        "ball" => { // x y z  r  [n]  [squash]
+            let (m,_) = kit_pair(mut k,w[1],line)?
+            let n = if a.len()>4 { a[4].to_u64() } else { 10 }
+            let q = if a.len()>5 { a[5] } else { 1.0 }
+            let rows = std.num.max(n/2,3u64)
+            let rings: Vec<Vec<V>> = []
+            for j in 0..rows+1 {
+                let t = (j.to_f64()/rows.to_f64()-0.5)*std.f64.PI
+                rings.push(round_ring(std.f64.max(0.02,std.f64.cos(t))*a[3],std.f64.sin(t)*a[3]*q,n,"y",v(a[0],a[1],a[2])))
+            }
+            kit_loft(mut k,f,rings,[m],m,m,false)
+        }
+        "tube" => { // r sides  x y z  x y z ...
+            let (m,_) = kit_pair(mut k,w[1],line)?
+            let n = a[1].to_u64()
+            let pts: Vec<V> = []
+            let j: u64 = 2
+            while j+2<a.len() { pts.push(v(a[j],a[j+1],a[j+2])); j+=3 }
+            let rings: Vec<Vec<V>> = []
+            let side = v(0.31,0.17,0.93)
+            for j in 0..pts.len() {
+                let p = if j>0 { unit(sub(pts[j],pts[j-1])) } else { gray(0.0) }
+                let q = if j+1<pts.len() { unit(sub(pts[j+1],pts[j])) } else { gray(0.0) }
+                let d = unit(add(p,q))
+                let s = unit(sub(side,scale(d,dot(side,d))))
+                side = s
+                let o = cross(d,s)
+                let wide = if j>0 && j+1<pts.len() { 1.0/std.f64.max(0.5,dot(d,q)) } else { 1.0 }
+                let one: Vec<V> = []
+                for h in 0..n {
+                    let t = (h.to_f64()+0.5)/n.to_f64()*2.0*std.f64.PI
+                    one.push(add(pts[j],add(scale(s,std.f64.cos(t)*a[0]*wide),scale(o,std.f64.sin(t)*a[0]*wide))))
+                }
+                rings.push(move one)
+            }
+            kit_loft(mut k,f,rings,[m],m,m,false)
+        }
+        "slab" => { // axis  from depth  u v  u v  u v ...   (axis z: x y, axis y: x z, axis x: z y)
+            let (side,top) = kit_pair(mut k,w[1],line)?
+            let rings: Vec<Vec<V>> = []
+            for q in 0..2u64 {
+                let d = a[0]+a[1]*q.to_f64()
+                let one: Vec<V> = []
+                let j: u64 = 2
+                while j+1<a.len() {
+                    one.push(if w[2]=="z" { v(a[j],a[j+1],d) } else if w[2]=="y" { v(a[j],d,a[j+1]) } else { v(d,a[j+1],a[j]) })
+                    j+=2
+                }
+                rings.push(move one)
+            }
+            kit_loft(mut k,f,rings,[side],top,top,false)
+        }
+        "face" => { // one polygon, seen from the side it winds round (and, being thin, from the other in the renderer)
+            let (m,_) = kit_pair(mut k,w[1],line)?
+            let base = k.parts[k.part].pos.len()
+            let one: Vec<u64> = []
+            let j: u64 = 0
+            while j+2<a.len() {
+                k.parts[k.part].pos.push(frame_point(f,v(a[j],a[j+1],a[j+2])))
+                one.push(base+j/3)
+                j+=3
+            }
+            k.parts[k.part].faces.push(move one)
+            k.parts[k.part].mats.push(m)
+        }
+        "plates" => { // corner x y z   u x y z   v x y z   nu nv  gap thick [seed]: raised panels in three shades
+            let o = v(a[0],a[1],a[2])
+            let u = v(a[3],a[4],a[5])
+            let q = v(a[6],a[7],a[8])
+            let nu = a[9].to_u64()
+            let nv = a[10].to_u64()
+            let out = scale(unit(cross(u,q)),a[12])
+            let seed = if a.len()>13 { a[13] } else { a[0]+a[1]+a[2] }
+            for iu in 0..nu {
+                for iv in 0..nv {
+                    let r = std.f64.sin((iu*31+iv*17).to_f64()*12.9898+seed*78.233)*43758.5453
+                    let shade = r-std.f64.floor(r)
+                    let name = if shade<0.22 { "${w[1]}-" } else if shade>0.72 { "${w[1]}+" } else { w[1].clone() }
+                    let m = kit_mat(mut k,name,line)?
+                    let gu = a[11]/std.f64.sqrt(dot(u,u))
+                    let gv = a[11]/std.f64.sqrt(dot(q,q))
+                    let u0 = iu.to_f64()/nu.to_f64()+gu
+                    let u1 = (iu+1).to_f64()/nu.to_f64()-gu
+                    let v0 = iv.to_f64()/nv.to_f64()+gv
+                    let v1 = (iv+1).to_f64()/nv.to_f64()-gv
+                    let low_ring: Vec<V> = [plate_at(o,u,q,u0,v0),plate_at(o,u,q,u1,v0),plate_at(o,u,q,u1,v1),plate_at(o,u,q,u0,v1)]
+                    let high_ring: Vec<V> = []
+                    for p in low_ring { high_ring.push(add(p,out)) }
+                    kit_loft(mut k,f,[low_ring,high_ring],[m],m,m,false)
+                }
+            }
+        }
+        "rail" => { // x0 z0  x1 z1  y  step: a railing one metre high
+            let (m,_) = kit_pair(mut k,w[1],line)?
+            let p = v(a[0],a[4],a[1])
+            let q = v(a[2],a[4],a[3])
+            let long = std.f64.sqrt(dot(sub(q,p),sub(q,p)))
+            let n = std.num.max(std.f64.round(long/a[5]).to_u64(),1u64)
+            for j in 0..n+1 {
+                let at = mix(p,q,j.to_f64()/n.to_f64())
+                kit_loft(mut k,f,[rect_ring(at.x,at.z,0.05,0.05,at.y),rect_ring(at.x,at.z,0.05,0.05,at.y+1.0)],[m],m,m,false)
+            }
+            let d = scale(unit(sub(q,p)),0.03)
+            for h in [0.5f64,0.98] {
+                let s = v(0.0-d.z,0.0,d.x)
+                let rings: Vec<Vec<V>> = []
+                for e in [p,q] {
+                    let c = add(e,v(0.0,h,0.0))
+                    rings.push([add(c,s),add(c,v(0.0,0.03,0.0)),sub(c,s),sub(c,v(0.0,0.03,0.0))])
+                }
+                kit_loft(mut k,f,rings,[m],m,m,false)
+            }
+        }
+        "loft" => { // rows: "sec x y z x y z ..." (one ring each), "strip M M ..." (the sides, in turn)
+            let (first,last) = kit_pair(mut k,w[1],line)?
+            let rings: Vec<Vec<V>> = []
+            let strips: Vec<u64> = [first]
+            for j in i+1..end {
+                let row = kit_words(k,k.lines[j])
+                if row.is_empty() { continue }
+                if row[0]=="strip" {
+                    strips = []
+                    for q in 1..row.len() { strips.push(kit_mat(mut k,row[q],j+1)?) }
+                } else if row[0]=="sec" && row.len()>=10 && row.len()%3==1 {
+                    let one: Vec<V> = []
+                    let q: u64 = 1
+                    while q+2<row.len() {
+                        one.push(v(kit_number(row[q],vars,j+1)?,kit_number(row[q+1],vars,j+1)?,kit_number(row[q+2],vars,j+1)?))
+                        q+=3
+                    }
+                    if !rings.is_empty() && rings[0].len()!=one.len() { fail Recipe { line:j+1,why:"every sec has the same number of points" } }
+                    rings.push(move one)
+                } else { fail Recipe { line:j+1,why:"a loft has rows of sec and strip" } }
+            }
+            if rings.len()<2 { fail Recipe { line,why:"a loft needs two rings" } }
+            kit_loft(mut k,f,rings,strips,first,last,false)
+        }
+        // ---- not geometry: what a game wants to know about the place
+        "sign" => { // TEXT_WITH_LINES #rrggbb  x y z  yaw pitch  size
+            let p = frame_point(f,v(a[0],a[1],a[2]))
+            let n = frame_way(f,frame_way(turned_frame(turned_frame(Place { x:v(1.0,0.0,0.0),y:v(0.0,1.0,0.0),z:v(0.0,0.0,1.0),o:gray(0.0) },"y",a[3]),"x",a[4]),v(1.0,0.0,0.0)))
+            let u = frame_way(f,frame_way(turned_frame(turned_frame(Place { x:v(1.0,0.0,0.0),y:v(0.0,1.0,0.0),z:v(0.0,0.0,1.0),o:gray(0.0) },"y",a[3]),"x",a[4]),v(0.0,1.0,0.0)))
+            k.marks.push("{\"kind\":\"sign\",\"id\":\"${w[1].replace("_"," ")}\",\"color\":\"${w[2]}\",\"at\":[${short(p.x)},${short(p.y)},${short(p.z)},${short(n.x)},${short(n.y)},${short(n.z)},${short(u.x)},${short(u.y)},${short(u.z)},${short(a[5])}]}")
+        }
+        "walk" | "door" | "solid" => {
+            let j: u64 = 0
+            let p = frame_point(f,v(a[j],0.0,a[j+1]))
+            let q = frame_point(f,v(a[j+2],0.0,a[j+3]))
+            let id = if op=="walk" { w[1].clone() } else { "" }
+            let l = low(p,q)
+            let h = high(p,q)
+            k.marks.push("{\"kind\":\"$op\",\"id\":\"$id\",\"color\":\"\",\"at\":[${short(l.x)},${short(l.z)},${short(h.x)},${short(h.z)},${short(p.y)}]}")
+        }
+        "spot" => {
+            let p = frame_point(f,v(a[0],0.0,a[1]))
+            let t = a[2]*std.f64.PI/180.0
+            let d = frame_way(f,v(std.f64.sin(t),0.0,std.f64.cos(t)))
+            k.marks.push("{\"kind\":\"spot\",\"id\":\"${w[1]}\",\"color\":\"\",\"at\":[${short(p.x)},${short(p.y)},${short(p.z)},${short(d.x)},${short(d.z)}]}")
+        }
+        "lamp" => { // x y z  reach  [r g b]
+            let p = frame_point(f,v(a[0],a[1],a[2]))
+            let c = if a.len()>6 { v(a[4],a[5],a[6]) } else { v(1.0,0.82,0.55) }
+            k.marks.push("{\"kind\":\"lamp\",\"id\":\"\",\"color\":\"\",\"at\":[${short(p.x)},${short(p.y)},${short(p.z)},${short(a[3])},${short(c.x)},${short(c.y)},${short(c.z)}]}")
+        }
+        _ => fail Recipe { line,why:"unknown word $op" }
+    }
+}
+fn kit_call(mut k: Kit,at: u64,w: Vec<str>,vars: Map<str,f64>,f: Place,line: u64) fails { Recipe } {
+    let heads = k.lines[at].clone()
+    if heads.len()-1!=w.len() { fail Recipe { line,why:"${w[0]} takes ${heads.len()-2} values" } }
+    if k.depth>40 { fail Recipe { line,why:"${w[0]} calls itself" } }
+    let own = vars.clone()
+    let kept = k.texts.len()
+    for j in 2..heads.len() {
+        if heads[j].starts_with("$$") { k.texts.push((heads[j].clone(),w[j-1].clone())) }
+        else { own.insert(heads[j].clone(),kit_number(w[j-1],vars,line)?) }
+    }
+    k.depth += 1
+    let to = k.close[at]
+    kit_run(mut k,at+1,to,mut own,f)?
+    k.depth -= 1
+    k.texts.truncate(kept)
+}
+fn plate_at(o: V,u: V,q: V,s: f64,t: f64) -> V { add(o,add(scale(u,s),scale(q,t))) }
+
+fn short(x: f64) -> str {
+    let n = std.f64.round(x*10000.0).to_i64()
+    let sign = if n<0 { "-" } else { "" }
+    let a = if n<0 { 0-n } else { n }
+    let whole = a/10000
+    let rest = a%10000
+    if rest==0 { return if a==0 { "0" } else { "$sign$whole" } }
+    let tail = "${10000+rest}"
+    let end = tail.len()
+    while tail.byte(end-1)=='0' { end-=1 }
+    "$sign$whole.${tail[1..end]}"
+}
+
+fn kit_build(text: str) -> Kit fails { Recipe } {
+    let k = kit_read(text)?
+    kit_part(mut k,"main")
+    let vars: Map<str,f64> = Map.new()
+    let to = k.lines.len()
+    kit_run(mut k,0,to,mut vars,Place { x:v(1.0,0.0,0.0),y:v(0.0,1.0,0.0),z:v(0.0,0.0,1.0),o:gray(0.0) })?
+    k
+}
+// A version 3 scene; what is not geometry goes into metadata.marks.
+fn kit_scene(k: Kit) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"format\":\"3draft-scene\",\"version\":3,\"name\":\"${k.name}\",\"unit\":\"m\",\"palette\":[")
+    for i in 0..k.mats.len() {
+        let m = k.mats[i]
+        if i>0 { out.push_str(",\n") }
+        out.push_str("{\"name\":\"${m.name}\",\"color\":\"${m.color}\"")
+        for p in m.props { out.push_str(",\"${p.0}\":${short(p.1)}") }
+        out.push_str("}")
+    }
+    out.push_str("],\"objects\":[")
+    let any = false
+    for p in k.parts {
+        if p.faces.is_empty() { continue }
+        out.push_str(if any { ",\n" } else { "\n" })
+        any = true
+        out.push_str("{\"name\":\"${p.name}\",\"mesh\":{\"pos\":[")
+        for i in 0..p.pos.len() {
+            if i>0 { out.push_str(",") }
+            let q = p.pos[i]
+            out.push_str("${short(q.x)},${short(q.y)},${short(q.z)}")
+        }
+        out.push_str("],\"faces\":[")
+        for i in 0..p.faces.len() {
+            out.push_str(if i>0 { ",[" } else { "[" })
+            for j in 0..p.faces[i].len() {
+                if j>0 { out.push_str(",") }
+                out.push_u64(p.faces[i][j])
+            }
+            out.push_str("]")
+        }
+        let used: Vec<u64> = []
+        let runs: Vec<(u64,u64)> = []
+        for m in p.mats {
+            let slot: u64 = 0
+            while slot<used.len() && used[slot]!=m { slot+=1 }
+            if slot==used.len() { used.push(m) }
+            let n = runs.len()
+            if n>0 && runs[n-1].0==slot { runs[n-1] = (slot,runs[n-1].1+1) } else { runs.push((slot,1)) }
+        }
+        out.push_str("],\"mats\":[")
+        for i in 0..used.len() { out.push_str(if i>0 { "," } else { "" }); out.push_str("\"${k.mats[used[i]].name}\"") }
+        out.push_str("],\"faceMats\":[")
+        for i in 0..runs.len() { out.push_str(if i>0 { "," } else { "" }); out.push_str("${runs[i].0},${runs[i].1}") }
+        out.push_str("]}}")
+    }
+    out.push_str("\n],\"metadata\":{\"marks\":[")
+    for i in 0..k.marks.len() { out.push_str(if i>0 { ",\n" } else { "\n" }); out.push_str(k.marks[i]) }
+    out.push_str("]}}\n")
+    out
+}
+
+fn build_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if args.len()!=3 || !args[2].ends_with(".3draft") || args[1]==args[2] {
+        std.sys.Stdio.eprintln("Usage: bloo3d-ray --build recipe.kit output.3draft")
+        return 2
+    }
+    let text = std.sys.Fs.read_text(args[1])?
+    let k = kit_build(text) catch { Recipe { line,why } => {
+        std.sys.Stdio.eprintln("${args[1]}:$line: $why")
+        return 1
+    } }
+    let faces: u64 = 0
+    let parts: u64 = 0
+    for p in k.parts { faces += p.faces.len(); if !p.faces.is_empty() { parts += 1 } }
+    std.sys.Fs.write_atomic(args[2],kit_scene(k).into_vec())?
+    std.sys.Stdio.write_out("${args[2]}: $parts parts, $faces faces, ${k.marks.len()} marks\n")?
+    0
+}
+
+test "a recipe counts, repeats, nests and mirrors" {
+    let k = kit_build("mat m #808080\ndef post $$c h\n box $$c/$$c+ 0 0 0 1 h 1\nend\nfor i 0 3\n at i*2 0 0\n  post m 1+i\n end\nend\nmirror x\n box m/m+ 5 0 0 1 1 1\nend")?
+    assert k.parts[0].faces.len()==30 && k.parts[0].pos.len()==40
+    let lo = gray(1e9)
+    let hi = gray(-1e9)
+    for p in k.parts[0].pos { lo = low(lo,p); hi = high(hi,p) }
+    assert lo.x== -5.5 && hi.x==5.5 && hi.y==3.0
+}
+test "solids of a recipe look outward, mirrored ones too, and the renderer reads the scene" {
+    let k = kit_build("mat m #a0b0c0 rough=0.4\nmirror x\n box m 3 0 0 1 1 1 0.1\n cyl m z 0 0 0 1 2 8\nend\ntube m 0.1 5 0 0 0 0 2 0 1 2 0\nring m y 0 4 0 1 1.4 0.2 8\nball m 0 9 0 1\nsign A_B #ffffff 0 1 0 0 0 1")?
+    for p in k.parts {
+        let volume = 0.0
+        for f in p.faces { for i in 2..f.len() { volume += dot(p.pos[f[0]],cross(p.pos[f[i-1]],p.pos[f[i]])) } }
+        assert volume/6.0>14.0 && volume/6.0<22.0
+    }
+    let scene = std.json.decode<Scene>(kit_scene(k).to_str()?)?
+    let w = load(scene)?
+    assert w.tris.len()>100 && w.paints[0].rough==0.4
+}
+test "a wrong recipe names its line" {
+    let line: u64 = 0
+    let _ = kit_build("mat m #808080\nbox n 0 0 0 1 1 1") catch { Recipe { line:l,.. } => { line = l; kit_read("")? } }
+    assert line==2
+    assert kit_number("2*(3-1)+rnd(4)*0-7%4",Map.new(),1)?==1.0
+}
+test "short numbers" {
+    assert short(-0.5)=="-0.5" && short(12.0)=="12" && short(0.00001)=="0" && short(3.14159)=="3.1416" && short(-10.05)=="-10.05"
+}

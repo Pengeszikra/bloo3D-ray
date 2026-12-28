@@ -60,7 +60,7 @@ function shaders() {
 }
 
 try {
-  for(const name of ['geometry','png','studio','path','glass','worn','sky','clean','turntable','view','tests'])
+  for(const name of ['geometry','png','studio','path','glass','worn','sky','clean','turntable','view','kit','tests'])
     copyFileSync(name+'.blood',join(cwd,name+'.blood'));
   const manifest=read('package.blood').trim().slice(0,-1);
   write('package.blood',manifest+`

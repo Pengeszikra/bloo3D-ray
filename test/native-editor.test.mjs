@@ -227,9 +227,21 @@ test('the help opens with this program, and keys scroll it', async () => {
   await escape()
   assert.equal(help.hidden, true)
 })
+test('a person in words stands in the scene, is dressed again, and leaves', async () => {
+  const had = (await call('list')).objects.length
+  const made = await call('add_character', { name: 'guard', class: 'burly bomber-olive jeans pose-crossed', at: [3, 0, 0] })
+  assert.ok(made.members.length > 10 && made.height > 1.7)
+  assert.equal(page.api.state.objects, had + made.members.length)
+  const again = await call('add_character', { name: 'guard', class: 'burly hoodie-red-600 pose-stand', at: [3, 0, 0], replace: true })
+  assert.match(again.class, /hoodie/)
+  assert.equal(page.api.state.objects, had + again.members.length)
+  assert.match(JSON.stringify(await call('character_words', { topic: 'pose' })), /crossed/)
+  await call('remove', { name: 'guard' })
+  assert.equal(page.api.state.objects, had)
+})
 test('the left-out parts are not offered', async () => {
   const names = (await live.tools()).map((t) => t.name)
-  for (const gone of ['add_character', 'sketch', 'set_screen', 'view_sky', 'export', 'import']) assert.ok(!names.includes(gone), gone)
+  for (const gone of ['style_character', 'sketch', 'set_screen', 'view_sky', 'export', 'import']) assert.ok(!names.includes(gone), gone)
   for (const line of ['/import x', '/char', '/proc rust', '/vr', '/daily']) await assert.rejects(call('command', { line }), /no such command/, line)
 })
 test('the Enter box takes typed text', async () => {
