@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// People from Spider-Paint's figure generator (editor/spider/src/figures) as version 3 scenes the renderer reads.
+// People from the figure generator (editor/figures) as version 3 scenes the renderer reads.
 //   node editor/figure.mjs 'burly bomber-olive jeans pose-crossed' guard.3draft
 //   node editor/figure.mjs --cast cast.json FOLDER     { "name": "words", ... } -> FOLDER/name.3draft
 //   node editor/figure.mjs --words [topic]             the vocabulary
@@ -8,8 +8,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { figureScene, figureParts } from './spider/src/figures/figure.mjs'
-import { figureOf, wordsOf, figureGuide } from './spider/src/figures/words.mjs'
+import { figureScene, figureParts } from './figures/figure.mjs'
+import { figureOf, wordsOf, figureGuide } from './figures/words.mjs'
 
 const REACH = 3 // joints a point follows
 export function figureFile(words, { name = 'figure', rig = false } = {}) {

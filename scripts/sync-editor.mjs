@@ -201,6 +201,8 @@ function follow(file) {
 const engine = `engine/${readdirSync(join(from, 'engine'))[0]}/index.js`
 for (const [, spec] of app.matchAll(/(?:^|\n)\s*import\b[^;'"]*?\bfrom\s*['"]\.\/([^'"]+)['"]/g)) follow(spec)
 for (const file of ['src/organic/worker.js', 'src/derive/worker.js', 'src/md/markdown.js', 'src/md/help.js', 'src/area/area.js', 'mcp/scene.js', 'bin/headless-dom.mjs']) follow(file)
+// the people are this program's own (editor/figures): the page and the MCP server find them where Spider-Paint keeps its generator
+for (const file of readdirSync(resolve('editor/figures'))) put(`src/figures/${file}`, `export * from '../../../figures/${file}';\n`)
 put('app.mjs', app)
 put('page.html', page)
 // the help, without the chapters of what is not here

@@ -182,13 +182,16 @@ and pass `../3draft-models/spider-fly-car.3draft` directly.
 
 ## People
 
-Spider-Paint's figure generator is part of the checkout. It makes scenes the renderer reads.
+The figure generator in `editor/figures` began as Spider-Paint's and is now this project's own: bodies of large flat planes, one plain colour for each piece, hair that is the skull itself moved outward. It makes scenes the renderer reads. `scripts/sync-editor.mjs` leaves it alone.
 
 ```sh
 node editor/figure.mjs 'burly bomber-olive jeans pose-crossed' guard.3draft
+node editor/figure.mjs 'woman hair-bob wear-pilot yoke-teal-700' pilot.3draft
 node editor/figure.mjs --cast cast.json people --rig
 node editor/figure.mjs --words
 ```
+
+Whole outfits: `wear-pilot`, `wear-officer`, `wear-engineer`, `wear-medic`, `wear-eva`, `wear-navigator`, `wear-dockhand`, `wear-suit` (with a necktie), `wear-costume` (jacket and skirt), `wear-redneck`, `wear-farmer`, `wear-casual`, `wear-weekend`. Words after one change a part of it.
 
 `cast.json` holds `{ "name": "words" }`. `--rig` writes the skeleton and the weights of every point into `metadata.rig`, for programs that move a `pose-stand` figure.
 
