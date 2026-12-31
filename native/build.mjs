@@ -56,6 +56,8 @@ function shaders() {
   }
   for(const name of ['rain','toolbar','proof'])
     header+='static const char *'+name+'_fs='+JSON.stringify(read('native/'+name+'.glsl'))+';\n';
+  for(const name of ['spider_vert','spider_frag','cast_vert','cast_frag','corners_frag','bloom_frag','finish_frag'])
+    header+='static const char *'+name+'='+JSON.stringify(read('native/'+name+'.glsl'))+';\n';
   return header;
 }
 

@@ -68,7 +68,7 @@ const { createGpu, createGl } = globalThis.__bridge;
     // until the starting view is set up (WebGPU, WebGL2 or, failing both, SVG) frames draw no SVG picture
     let gpuBooting = true;
     const ui = zignal(batch((root, changes) => uiRender(root, changes)))({
-      view: { frozen: false, smooth: true, studio: true, glow: false, light: true, film: false, edges: false, merge: true },
+      view: { frozen: false, smooth: true, studio: true, glow: false, light: true, film: false, edges: false, merge: true, look: null, shadow: null, corners: null, bloom: null },
       render: { mode: 'svg', kind: 'webgpu', note: '', why: '' },
       edit: { mode: 'idle', gizmoLocal: false },
       paint: { current: 0 },
@@ -3203,7 +3203,8 @@ const { createGpu, createGl } = globalThis.__bridge;
             smooth: ui.view.smooth ? 40 : 0,
             studio: ui.view.studio,
             tonemap: ui.view.film && FILM.tonemap,
-            shadow: ui.view.film && !space() && !vr && !xrState.session, // (not in a star map, and not twice a frame for two eyes)
+            look: ui.view.look, corners: ui.view.corners ?? ui.view.film, bloom: ui.view.bloom ?? ui.view.film,
+            shadow: (ui.view.shadow ?? ui.view.film) && !space() && !vr && !xrState.session, // (not in a star map, and not twice a frame for two eyes)
             edges: ui.view.edges,
             unlit: !ui.view.light,
             marks: gpuMarks,
@@ -3417,7 +3418,7 @@ const { createGpu, createGl } = globalThis.__bridge;
     // Less light from all round and a lower exposure than the engine's own, so colours stay full and the shadows read.
     const FILM = { tonemap: { exposure: 0.62, emit: 3 }, material: { ambient: 0.42, diffuse: 0.95 } };
     const toggleFilm = (on = !ui.view.film) => {
-      ui.view.film = on;
+      Object.assign(ui.view, { film: on, shadow: null, corners: null, bloom: null }, on ? { look: null } : {});
       if (on && !ui.view.light) turnLight();
       noteEdit(!on ? 'film look off' : ui.render.mode === 'gpu' ? 'film look: soft shadow, tone mapping (L: off)' : 'film look on: it shows in the WebGPU and WebGL2 views (9)');
     };
@@ -5740,6 +5741,8 @@ const { createGpu, createGl } = globalThis.__bridge;
       ...(fogDist ? { fog: fogDist } : {}),
       glow: ui.view.glow,
       ...(ui.view.film ? { film: true } : {}),
+      ...(ui.view.look ? { look: ui.view.look } : {}),
+      ...Object.fromEntries(['shadow', 'corners', 'bloom'].filter((k) => ui.view[k] !== null).map((k) => [k, ui.view[k]])),
       smooth: ui.view.smooth,
       studio: ui.view.studio,
       material: { ...sceneMaterial },
@@ -5758,7 +5761,9 @@ const { createGpu, createGl } = globalThis.__bridge;
       if (typeof v.background === 'string') setBackdrop(v.background);
       setFog(Number.isFinite(v.fog) ? v.fog : 0);
       if (typeof v.glow === 'boolean' && v.glow !== ui.view.glow) toggleFilmic();
-      if (typeof v.film === 'boolean') ui.view.film = v.film;
+      ui.view.film = v.film === true;
+      ui.view.look = ['flat', 'showroom'].includes(v.look) ? v.look : null;
+      for (const k of ['shadow', 'corners', 'bloom']) ui.view[k] = typeof v[k] === 'boolean' ? v[k] : null;
       if (typeof v.smooth === 'boolean' && v.smooth !== ui.view.smooth) toggleSmooth();
       if (typeof v.studio === 'boolean' && v.studio !== ui.view.studio) toggleStudio();
       if (Array.isArray(v.cam?.center) && Number.isFinite(v.cam.radius)) jumpTo(v.cam);
@@ -8805,6 +8810,7 @@ const { createGpu, createGl } = globalThis.__bridge;
     };
     const charGl = { canvas: document.createElement('canvas'), gl: null, tried: false };
     const charGlReady = () => {
+      return (charGl.gl ??= globalThis.__bridge.preview(charGl.canvas));
       if (!charGl.tried) {
         charGl.tried = true;
         createGl(charGl.canvas).then((g) => ((charGl.gl = g), charShow())).catch(() => {});
@@ -9025,7 +9031,6 @@ const { createGpu, createGl } = globalThis.__bridge;
       if (charTarget && charApplyTo(charTarget)) charNote(`${charTarget} changed · U takes it back`);
     });
     const openCharacters = () => {
-      return;
       openSide(charPanelEl);
       if (charPanelEl.hidden) return;
       charLibShow();
@@ -16821,11 +16826,35 @@ const { createGpu, createGl } = globalThis.__bridge;
   
     // ---- the native host's door (scripts/sync-editor.mjs)
     {
-      const gone = new Set(["demo","demo-save","tour-save","svg","gif","anim","gpu","globe","flat-earth","cube","vr","sketch","prev-sketch","clear","tint","vv","keycast","cartune","proc","plot","characters","char","vehicle","walk","drive-starship","drive-car","play","seek","rec","replay","import","daily"]);
+      const gone = new Set(["demo","demo-save","tour-save","svg","gif","anim","gpu","globe","flat-earth","cube","vr","sketch","prev-sketch","clear","tint","vv","keycast","cartune","proc","plot","char","vehicle","walk","drive-starship","drive-car","play","seek","rec","replay","import","daily"]);
       for (let i = FIND_CMDS.length; i--; ) if (FIND_CMDS[i].names.some((n) => gone.has(n))) FIND_CMDS.splice(i, 1);
       for (const k of ['9', 'h', 'j']) delete KEYMAP[k];
       materials = materials.filter((m) => !m.url && !m.procedural);
       syncPalette();
+      // the looks: Spider-Paint's own light is the usual one
+      const lookAs = (look, text) => {
+        ui.view.look = ui.view.look === look ? null : look;
+        if (ui.view.look) ui.view.film = false;
+        if (ui.view.look && !ui.view.light) turnLight();
+        noteEdit(ui.view.look ? text : 'the usual light');
+        redraw();
+      };
+      const lightAs = (k, text) => {
+        const on = !(ui.view[k] ?? ui.view.film);
+        ui.view[k] = on;
+        if (on) ui.view.look = null;
+        noteEdit(`${text} ${on ? 'on' : 'off'}`);
+        redraw();
+      };
+      FIND_CMDS.push(
+        { names: ['flat'], hint: 'plain colours, no light at all; again: the usual light', run: () => lookAs('flat', 'flat: plain colours (/flat: back)') },
+        { names: ['showroom'], hint: 'light strips and a shining floor, for cars and metal; again: the usual light', run: () => lookAs('showroom', 'showroom: light strips, shining floor (/showroom: back)') },
+        { names: ['shadow', 'shadows'], hint: 'the key light casts shadows, on / off', run: () => lightAs('shadow', 'shadows') },
+        { names: ['corners', 'ao'], hint: 'darker where things meet, on / off', run: () => lightAs('corners', 'corner shading') },
+        { names: ['bloom'], hint: 'lamps and highlights shine over their edges, on / off', run: () => lightAs('bloom', 'bloom') },
+        { names: ['film'], hint: 'the film look: tone mapping, shadows, corner shading and bloom together (Ctrl+L)', run: () => toggleFilm() },
+      );
+      FIND_CMDS.push({ names: ['quit', 'exit'], hint: 'close the program; it asks first when something is not saved', run: () => globalThis.__native.quit?.() });
       FIND_CMDS.push({ names: ['render', 'photo'], hint: 'a realistic picture from here into Downloads: /render my car 1920 256 (name, width, paths a pixel), then --sun 30 70 (height, direction), --hdri FILE, --light 0.5, --worn 0.5 (scratches, dust, bare edges); all optional', free: true, bare: 'render this view (1280 wide, 64 paths a pixel)', run: (a) => globalThis.__native.photo?.(a) });
     }
     globalThis.__native = {

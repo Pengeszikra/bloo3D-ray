@@ -23,16 +23,17 @@ const end = html.indexOf('</script>', start)
 let app = html.slice(start, end)
 let page = html.slice(0, start) + html.slice(end)
 
-// What this program leaves out: the characters' own panel (MCP and editor/figure.mjs make them), star maps, vehicles, VR, VV, the blade,
+// What this program leaves out: star maps, vehicles, VR, VV, the blade,
 // screens and shaders. A file that holds them still opens, and what the page knows is saved again.
 const off = (name, args) => (app = once(app, `const ${name} = (${args}) => {\n`, `const ${name} = (${args}) => {\n      return;\n`))
 app = once(app, 'createGpu, createGl,', '')
 app = once(app, 'const toggleMode = () => {', 'const toggleMode = () => {\n      return;')
-off('openCharacters', '')
 off('enterPose', '')
 off('ggHumanHere', '')
 off('bladeOn', '')
 off('vvSet', 'on')
+// the character panel's figure: drawn by this program (editor/preview.mjs), not a second GPU view
+app = once(app, 'const charGlReady = () => {', 'const charGlReady = () => {\n      return (charGl.gl ??= globalThis.__bridge.preview(charGl.canvas));')
 app = once(app, 'const setVehicle = (v) => {', 'let keptVehicle = null;\n    const setVehicle = (v) => {\n      return void (keptVehicle = v ?? null);')
 app = once(app, '...(vehicle ? { vehicle } : {}),\n        ...(protos.size', '...(keptVehicle ? { vehicle: keptVehicle } : {}),\n        ...kept,\n        ...(protos.size')
 // a drag changes one object: only its points and faces are written into the merged scene, and a mesh is asked once whether it is thick
@@ -65,16 +66,49 @@ app = once(app, 'const loadScene = async (data, replace', 'let kept = {};\n    c
 app = once(app, 'const listScenes = (scenes) => void sceneList.push(...scenes.filter((x) => x?.value));', "const listScenes = (scenes) => void sceneList.push(...scenes.filter((x) => x?.value && !/^(story|game|sky):|deep-?sky/.test(x.value)));")
 app = once(app, 'const toggleXr = (...a) => (vrApi', 'const toggleXr = (...a) => true ? undefined : (vrApi')
 
+// the looks (editor/scene.mjs light()): flat and showroom beside Spider-Paint's light, and its shadow, corners and bloom, with the film look or alone
+for (const [find, put] of [
+  ["edges: false, merge: true },\n      render:", "edges: false, merge: true, look: null, shadow: null, corners: null, bloom: null },\n      render:"],
+  ["shadow: ui.view.film && !space() && !vr && !xrState.session,", "look: ui.view.look, corners: ui.view.corners ?? ui.view.film, bloom: ui.view.bloom ?? ui.view.film,\n            shadow: (ui.view.shadow ?? ui.view.film) && !space() && !vr && !xrState.session,"],
+  ["      ui.view.film = on;\n", "      Object.assign(ui.view, { film: on, shadow: null, corners: null, bloom: null }, on ? { look: null } : {});\n"],
+  ["...(ui.view.film ? { film: true } : {}),\n", "...(ui.view.film ? { film: true } : {}),\n      ...(ui.view.look ? { look: ui.view.look } : {}),\n      ...Object.fromEntries(['shadow', 'corners', 'bloom'].filter((k) => ui.view[k] !== null).map((k) => [k, ui.view[k]])),\n"],
+  ["      if (typeof v.film === 'boolean') ui.view.film = v.film;\n", "      ui.view.film = v.film === true;\n      ui.view.look = ['flat', 'showroom'].includes(v.look) ? v.look : null;\n      for (const k of ['shadow', 'corners', 'bloom']) ui.view[k] = typeof v[k] === 'boolean' ? v[k] : null;\n"],
+]) app = once(app, find, put)
+
 app = `import { follow, facing } from '../frame.mjs';\nconst { createGpu, createGl } = globalThis.__bridge;\n` + app + `
     // ---- the native host's door (scripts/sync-editor.mjs)
     {
       const gone = new Set(${JSON.stringify(
-        `demo demo-save tour-save svg gif anim gpu globe flat-earth cube vr sketch prev-sketch clear tint vv keycast cartune proc plot characters char vehicle walk drive-starship drive-car play seek rec replay import daily`.split(' '),
+        `demo demo-save tour-save svg gif anim gpu globe flat-earth cube vr sketch prev-sketch clear tint vv keycast cartune proc plot char vehicle walk drive-starship drive-car play seek rec replay import daily`.split(' '),
       )});
       for (let i = FIND_CMDS.length; i--; ) if (FIND_CMDS[i].names.some((n) => gone.has(n))) FIND_CMDS.splice(i, 1);
       for (const k of ['9', 'h', 'j']) delete KEYMAP[k];
       materials = materials.filter((m) => !m.url && !m.procedural);
       syncPalette();
+      // the looks: Spider-Paint's own light is the usual one
+      const lookAs = (look, text) => {
+        ui.view.look = ui.view.look === look ? null : look;
+        if (ui.view.look) ui.view.film = false;
+        if (ui.view.look && !ui.view.light) turnLight();
+        noteEdit(ui.view.look ? text : 'the usual light');
+        redraw();
+      };
+      const lightAs = (k, text) => {
+        const on = !(ui.view[k] ?? ui.view.film);
+        ui.view[k] = on;
+        if (on) ui.view.look = null;
+        noteEdit(\`\${text} \${on ? 'on' : 'off'}\`);
+        redraw();
+      };
+      FIND_CMDS.push(
+        { names: ['flat'], hint: 'plain colours, no light at all; again: the usual light', run: () => lookAs('flat', 'flat: plain colours (/flat: back)') },
+        { names: ['showroom'], hint: 'light strips and a shining floor, for cars and metal; again: the usual light', run: () => lookAs('showroom', 'showroom: light strips, shining floor (/showroom: back)') },
+        { names: ['shadow', 'shadows'], hint: 'the key light casts shadows, on / off', run: () => lightAs('shadow', 'shadows') },
+        { names: ['corners', 'ao'], hint: 'darker where things meet, on / off', run: () => lightAs('corners', 'corner shading') },
+        { names: ['bloom'], hint: 'lamps and highlights shine over their edges, on / off', run: () => lightAs('bloom', 'bloom') },
+        { names: ['film'], hint: 'the film look: tone mapping, shadows, corner shading and bloom together (Ctrl+L)', run: () => toggleFilm() },
+      );
+      FIND_CMDS.push({ names: ['quit', 'exit'], hint: 'close the program; it asks first when something is not saved', run: () => globalThis.__native.quit?.() });
       FIND_CMDS.push({ names: ['render', 'photo'], hint: 'a realistic picture from here into Downloads: /render my car 1920 256 (name, width, paths a pixel), then --sun 30 70 (height, direction), --hdri FILE, --light 0.5, --worn 0.5 (scratches, dust, bare edges); all optional', free: true, bare: 'render this view (1280 wide, 64 paths a pixel)', run: (a) => globalThis.__native.photo?.(a) });
     }
     globalThis.__native = {
@@ -165,6 +199,7 @@ for (const [find, put] of [
   ['<label class="shader"', '<label class="shader" hidden'],
   ['<label class="plot"', '<label class="plot" hidden'],
   ['<label class="url"', '<label class="url" hidden'],
+  ['<button type="button" id="charDesigner"', '<button type="button" id="charDesigner" hidden'], // (a web page of its own)
 ])
   page = once(page, find, put)
 

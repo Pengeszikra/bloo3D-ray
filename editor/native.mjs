@@ -49,6 +49,7 @@ const ready = page.open(painter, renderer).then(async () => {
     photograph({ page, renderer, ...wish }).then((p) => page.api.toast('ok', `Downloads / ${p.file} (${p.seconds} s)`), (e) => page.api.toast('err', `render: ${e.message}`))
     return 'rendering: go on working, a note comes when it is in Downloads'
   }
+  page.api.quit = () => void (page.leaving = true)
   live = await listen({ page, renderer, shot })
 })
 ready.catch((err) => (console.error(err.message), win.kill(), process.exit(1)))
@@ -109,28 +110,32 @@ for await (const line of createInterface({ input: win.stdout })) {
   if (page.api) {
     const last = renderer.last
     if (last) marks(painter, last.marks, last.camera, (stage[2] - last.size) / 2, (stage[3] - last.size) / 2, '#2fb8c0')
-    drawPage(painter, document, { scroll: page.scroll, focus: page.field(), caret: performance.now() % 1000 < 550 })
+    drawPage(painter, document, { scroll: page.scroll, focus: page.field(), list: page.list, caret: performance.now() % 1000 < 550 })
   }
-  let flags = (renderer.last?.unlit ? 1 : 0) | (renderer.last?.edges ? 2 : 0)
+  const light = renderer.light()
+  let flags = light.flags
   if (!waiting && shots.length) ((waiting = shots.shift()), (flags |= waiting.screen ? 16 : 8))
   // nothing going on: a slower beat, until the window has something to say
-  quiet = events.length || renderer.mesh || renderer.drawn !== before || shots.length || waiting ? 0 : quiet + 1
+  quiet = events.length || renderer.mesh || renderer.drawn !== before || shots.length || waiting || page.leaving ? 0 : quiet + 1
   if (quiet > 90) flags |= 32
   // the window wants to close: at once, or after asking when something would be lost
-  if (events.some((e) => e[0] === 11)) flags |= page.unsaved ? 64 : 4
+  if (page.leaving || events.some((e) => e[0] === 11)) flags |= page.unsaved ? 64 : 4
+  page.leaving = false
   const { mesh, lines } = renderer, batches = Int32Array.from(painter.batches.slice(0, 512).flat()), orders = Int32Array.from(painter.orders)
   renderer.mesh = renderer.lines = null
   const hud = Buffer.from(painter.grow, 0, painter.verts * 20)
-  i32.set([mesh?.size ?? -1, mesh?.patches.length ?? 0, lines ? lines.byteLength : -1, orders.byteLength, batches.byteLength, hud.length, flags, page.api ? page.cursor() : 0])
+  i32.set([mesh?.size ?? -1, (mesh?.patches.length ?? 0) + 1, lines ? lines.byteLength : -1, orders.byteLength, batches.byteLength, hud.length, flags, page.api ? page.cursor() : 0])
   const cam = renderer.camera(stage) ?? { eye: [0, 0, 4], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], lens: [0.5, 0.5] }
-  const sky = page.api?.sky
-  f32.set([...cam.eye, ...cam.right, ...cam.up, ...cam.forward, ...cam.lens, ...stage, renderer.ground, 1, 1e-5, ...(sky ? [...fade(sky, 1).slice(0, 3).map((c) => c / 255), 1] : [0, 0, 0, 0])])
+  // (only the showroom has a floor of its own, when no background colour is chosen)
+  const sky = page.api?.sky, back = light.flags & 2048 || !renderer.last?.background ? (sky ? fade(sky, 1).slice(0, 3).map((c) => c / 255) : null) : renderer.last.background
+  f32.set([...cam.eye, ...cam.right, ...cam.up, ...cam.forward, ...cam.lens, ...stage, renderer.ground, 1, 1e-5, ...(back ? [...back, 1] : [0, 0, 0, 0])])
   head.writeInt32LE(mesh ? mesh.spans.length / 9 : -1, 132)
   if (win.stdin.writableEnded) break
   win.stdin.cork()
   win.stdin.write(Buffer.from(head))
-  for (const { at, bytes: data } of mesh?.patches ?? []) {
-    win.stdin.write(bytes(Int32Array.of(at, data.length)))
+  // (the light goes as a patch at -1: the head keeps its length, which 3draft-nexus counts with)
+  for (const { at, bytes: data } of [{ at: -1, bytes: light.floats }, ...(mesh?.patches ?? [])]) {
+    win.stdin.write(bytes(Int32Array.of(at, data.byteLength)))
     win.stdin.write(bytes(data))
   }
   if (mesh) win.stdin.write(bytes(mesh.spans))

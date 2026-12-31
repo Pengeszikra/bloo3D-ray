@@ -5,16 +5,19 @@ const dir = new URL('./spider/engine/', import.meta.url)
 const engine = new URL(readdirSync(dir)[0] + '/', dir)
 const { makeCamera } = await import(new URL('camera.js', engine))
 const { triangulate } = await import(new URL('triangulate.js', engine))
+const { sceneLights, defaultMaterial } = await import(new URL('gpu.js', engine))
+const { shadowOf, shadowFrame } = await import(new URL('shadow.js', engine))
+const { fogOf } = await import(new URL('cull.js', engine))
 
 const linear = (x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)
 const byte = (x) => Math.round(Math.max(0, Math.min(1, x)) * 255)
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
 const HEX = /^#[0-9a-f]{6}$/i
 
-// A material as the 8 bytes of a vertex: colour (square root of linear), alpha, metal, rough, emission.
+// A material as the 8 bytes of a vertex: colour (square root of linear), alpha, metal, rough, emission, soft.
 export function surface(m, color) {
   const hex = HEX.test(m?.color) ? m.color : HEX.test(color) ? color : '#aaaaaa'
-  return Uint8Array.from([...rgb(hex).map((c) => byte(Math.sqrt(linear(c)))), byte(m?.alpha ?? 1), byte(m?.metal ?? 0), byte(m?.rough ?? 0.5), byte((m?.emit ?? 0) / 16), 0])
+  return Uint8Array.from([...rgb(hex).map((c) => byte(Math.sqrt(linear(c)))), byte(m?.alpha ?? 1), byte(m?.metal ?? 0), byte(m?.rough ?? 0.7), byte((m?.emit ?? 0) / 16), byte(m?.soft ?? 0)])
 }
 
 const SPAN = 3072 // vertices drawn (or skipped, when out of the picture) together
@@ -56,7 +59,9 @@ export function cut(v, positions) {
 }
 
 // One mesh: vertices (opaque, then see-through), their parts and what its crease lines need, in the frame's coordinates.
-export function compile({ positions, faces }, frame, palette, smooth) {
+// Edges are smoothed as in Spider-Paint: a material's soft says how far (0: not at all), points in one place count as one,
+// large faces weigh more. `round`: the showroom's way, where also a material without soft is smooth over small angles.
+export function compile({ positions, faces }, frame, palette, smooth, round = false) {
   const k = 2 / frame.size, [ox, oy, oz] = frame.center, count = positions.length
   const P = new Float64Array(count * 3)
   for (let i = 0; i < count; i++) {
@@ -70,12 +75,13 @@ export function compile({ positions, faces }, frame, palette, smooth) {
     const m = palette?.[f.mat], key = m ? f.mat : `#${f.color}`
     let p = paints.get(key)
     if (!p) {
-      const alpha = m?.alpha ?? 1
-      paints.set(key, (p = { words: new Uint32Array(surface(m, f.color).buffer), alpha, limit: Math.min(smooth ? Math.cos((smooth * Math.PI) / 180) : 1, 1 - 0.36 * (m?.soft ?? 0.5)) }))
+      const alpha = m?.alpha ?? 1, k = Math.min(1, 2 * (m?.soft ?? 0))
+      const limit = !smooth ? 1 : round ? Math.min(Math.cos((smooth * Math.PI) / 180), 1 - 0.36 * (m?.soft ?? 0.5)) : k > 0 ? Math.cos((smooth * k * Math.PI) / 180) - 1e-9 : 1
+      paints.set(key, (p = { words: new Uint32Array(surface(m, f.color).buffer), alpha, limit }))
     }
     return p
   }
-  const list = [], looks = [], cuts = [], N = new Float64Array(faces.length * 3), start = new Uint32Array(count + 1)
+  const list = [], looks = [], cuts = [], N = new Float64Array(faces.length * 3), L = new Float64Array(faces.length), start = new Uint32Array(count + 1)
   let solid = 0, total = 0
   for (const f of faces) {
     const v = f.v, p = paint(f), a = v[0] * 3
@@ -92,7 +98,7 @@ export function compile({ positions, faces }, frame, palette, smooth) {
     N[at] = nx / l
     N[at + 1] = ny / l
     N[at + 2] = nz / l
-    for (let i = 0; i < v.length; i++) start[v[i] + 1]++
+    L[list.length] = round ? 1 : l
     const tri = cut(v, positions)
     list.push(v)
     looks.push(p)
@@ -101,9 +107,12 @@ export function compile({ positions, faces }, frame, palette, smooth) {
     if (p.alpha >= 1) solid += tri.length * 3
   }
   // the faces round every point, one after the other
+  const same = round || !looks.some((p) => p.limit < 1) ? null : welded(P)
+  const id = same ? (i) => same[i] : (i) => i
+  for (const v of list) for (let i = 0; i < v.length; i++) start[id(v[i]) + 1]++
   for (let i = 0; i < count; i++) start[i + 1] += start[i]
   const around = new Uint32Array(start[count]), next = start.slice()
-  list.forEach((v, f) => { for (let i = 0; i < v.length; i++) around[next[v[i]]++] = f * 3 })
+  list.forEach((v, f) => { for (let i = 0; i < v.length; i++) around[next[id(v[i])]++] = f * 3 })
   const bytes = new Uint8Array(total * 32), floats = new Float32Array(bytes.buffer), words = new Uint32Array(bytes.buffer)
   let a = 0, b = solid, normals = new Float64Array(64)
   for (let f = 0; f < list.length; f++) {
@@ -112,9 +121,10 @@ export function compile({ positions, faces }, frame, palette, smooth) {
     for (let j = 0; j < v.length; j++) {
       let x = 0, y = 0, z = 0
       if (limit < 1)
-        for (let e = start[v[j]], end = start[v[j] + 1]; e < end; e++) {
-          const m = around[e], mx = N[m], my = N[m + 1], mz = N[m + 2]
-          if (mx * x0 + my * y0 + mz * z0 > limit) ((x += mx), (y += my), (z += mz))
+        for (let w = id(v[j]), e = start[w], end = start[w + 1]; e < end; e++) {
+          const m = around[e], g = m / 3, mx = N[m], my = N[m + 1], mz = N[m + 2]
+          // (between two materials the harder one says; the showroom asks only this face's)
+          if (mx * x0 + my * y0 + mz * z0 > (round ? limit : Math.max(limit, looks[g].limit)) || (g === f && !round)) ((x += mx * L[g]), (y += my * L[g]), (z += mz * L[g]))
         }
       const l = Math.sqrt(x * x + y * y + z * z)
       normals[j * 3] = l ? x / l : x0
@@ -136,6 +146,17 @@ export function compile({ positions, faces }, frame, palette, smooth) {
       }
   }
   return { bytes, solid, list, N, P, spans: spans(floats, solid, total, 1, spans(floats, 0, solid, 0, [])) }
+}
+// For every point the first one at the same place.
+function welded(P) {
+  const first = new Map(), out = new Uint32Array(P.length / 3)
+  for (let i = 0; i < out.length; i++) {
+    const key = `${Math.round(P[i * 3] * 1e6)},${Math.round(P[i * 3 + 1] * 1e6)},${Math.round(P[i * 3 + 2] * 1e6)}`
+    const w = first.get(key)
+    if (w === undefined) first.set(key, i)
+    out[i] = w ?? i
+  }
+  return out
 }
 // The same mesh somewhere else (a drag): its vertices moved, nothing worked out again. Null when it is not that.
 export function moved(c, from, to, frame) {
@@ -174,6 +195,8 @@ export function creases({ list, N, P }) {
   return Float32Array.from(out)
 }
 
+export const LOOK = { FLAT: 1, EDGES: 2, SHADOW: 128, CORNERS: 256, BLOOM: 512, DARK: 1024, SHOWROOM: 2048 }
+const unit = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l) }
 const named = new WeakMap() // the materials of a list of faces
 const mats = (m) => named.get(m.faces) ?? (named.set(m.faces, [...new Set(m.faces.map((f) => f.mat))]), named.get(m.faces))
 
@@ -217,25 +240,25 @@ export class Renderer {
   first = true
   boxes = new WeakMap()
   render(scene, view, opts) {
-    const { size, fit, marks, palette, parts, instances, smooth, edges, unlit, background } = opts
+    const { size, fit, marks, palette, parts, instances, smooth, edges, unlit, background } = opts, round = opts.look === 'showroom'
     const source = (parts?.length ? parts : [scene]).filter((m) => m.faces?.length)
     const flying = instances?.data?.length ? instances.data : null
-    const same = !flying && !this.flying && source.length === this.parts.length && palette === this.palette && smooth === this.smooth && source.every((m, i) => m === this.parts[i])
+    const same = !flying && !this.flying && source.length === this.parts.length && palette === this.palette && smooth === this.smooth && round === this.round && source.every((m, i) => m === this.parts[i])
     const wasEdges = this.edges
     this.edges = Boolean(edges)
-    if (!same || (this.edges && !wasEdges)) this.build(source, palette, smooth, instances)
+    if (!same || (this.edges && !wasEdges)) this.build(source, palette, smooth, instances, round)
     this.flying = Boolean(flying)
-    this.last = { camera: makeCamera(view, scene, size, fit), marks: marks ?? [], size, unlit: Boolean(unlit), edges: this.edges, background }
+    this.last = { camera: makeCamera(view, scene, size, fit), marks: marks ?? [], size, unlit: Boolean(unlit), edges: this.edges, background, fit, opts, scene }
     this.drawn++
   }
-  build(source, palette, smooth, instances) {
+  build(source, palette, smooth, instances, round = false) {
     this.fit(source)
     if (!source.length) this.first = true
-    if (palette !== this.palette || smooth !== this.smooth || this.builtFor !== this.frame) this.look = JSON.stringify([smooth, this.frame])
+    if (palette !== this.palette || smooth !== this.smooth || round !== this.round || this.builtFor !== this.frame) this.look = JSON.stringify([smooth, round, this.frame])
     this.builtFor = this.frame
     if (palette !== this.palette) this.stamps = new Map(Object.entries(palette ?? {}).map(([k, m]) => [k, JSON.stringify(m)]))
     const before = this.parts
-    Object.assign(this, { parts: source, palette, smooth })
+    Object.assign(this, { parts: source, palette, smooth, round })
     const chunks = source.map((m, i) => {
       let c = this.chunks.get(m)
       if (!c) this.chunks.set(m, (c = { mats: mats(m) }))
@@ -244,12 +267,12 @@ export class Renderer {
         // (after many small steps it is worked out afresh, so rounding never adds up)
         const old = before.length === source.length && before[i] !== m ? this.chunks.get(before[i]) : null
         const same = old?.stamp === stamp && !(old.steps > 200) ? moved(old, before[i], m, this.frame) : null
-        Object.assign(c, same ?? compile(m, this.frame, palette, smooth), { stamp, lines: null })
+        Object.assign(c, same ?? compile(m, this.frame, palette, smooth, round), { stamp, lines: null })
       }
       if (this.edges) c.lines ??= creases(c)
       return c
     })
-    if (instances?.data?.length) for (const m of thrown(instances)) chunks.push(compile(m, this.frame, palette, smooth))
+    if (instances?.data?.length) for (const m of thrown(instances)) chunks.push(compile(m, this.frame, palette, smooth, round))
     this.place(chunks)
     if (this.edges) {
       const lines = new Float32Array(chunks.reduce((t, c) => t + (c.lines?.length ?? 0), 0))
@@ -302,6 +325,47 @@ export class Renderer {
             i += 9
           }
     change.spans = ints
+  }
+  // How the window lights the scene: the switches as bits, and Spider-Paint's light in the window's coordinates (light
+  // directions and strengths, material, tone mapping, fog, the shadow's view, the lamps of the scene): 172 numbers.
+  light() {
+    const out = new Float32Array(172), last = this.last
+    if (!last) return { flags: 0, floats: out }
+    const { camera: cam, opts: o, unlit, edges, background } = last, k = 2 / this.frame.size, [ox, oy, oz] = this.frame.center
+    const flat = !unlit && o.look === 'flat', room = !unlit && o.look === 'showroom', own = !flat && !room
+    let flags = (edges ? LOOK.EDGES : 0) | (flat ? LOOK.FLAT : 0) | (room ? LOOK.SHOWROOM : 0) | (unlit ? LOOK.DARK : 0)
+    if (!own) return { flags, floats: out }
+    if (o.corners && !unlit) flags |= LOOK.CORNERS
+    if (o.bloom) flags |= LOOK.BLOOM
+    const rig = (f, r, u) => unit([0, 1, 2].map((i) => -cam.f[i] * f + cam.r[i] * r + cam.u[i] * u))
+    const size = 2048, sun = unit(o.light?.direction ?? [0.5, 0.8, 0.6]), shadow = unlit ? null : shadowOf(o.shadow), m = { ...defaultMaterial, ...o.material }
+    const map = shadow && shadowFrame(this.sphere(), cam, last.fit, sun, size)
+    out.set([...(o.studio && !map ? rig(0.7, -0.5, 0.6) : sun), unlit ? 1 : 0, ...rig(0.6, 0.8, 0.1), 0.4, ...rig(-0.8, 0.3, 0.5), 1, m.ambient, m.diffuse, m.specular, m.shininess])
+    const lamps = o.glow ? sceneLights(last.scene, this.parts, this.palette) : []
+    const film = o.tonemap ? { exposure: 1, emit: 3, ...(o.tonemap === true ? {} : o.tonemap) } : null
+    out.set([film?.exposure ?? 0, film?.emit ?? 0, lamps.length / 8, o.studio ? 1 : 0], 16)
+    const fog = fogOf(o.fog, background ?? [0, 0, 0])
+    out.set([fog[0], fog[1], fog[2], fog[3] * k], 20)
+    if (map) {
+      flags |= LOOK.SHADOW
+      const a = map.matrix
+      for (let i = 0; i < 4; i++) {
+        for (let j = 0; j < 3; j++) out[24 + j * 4 + i] = a[j * 4 + i] / k
+        out[36 + i] = a[i] * ox + a[4 + i] * oy + a[8 + i] * oz + a[12 + i]
+      }
+      out.set([1 / size, map.texel * k, shadow.step, shadow.strength], 40)
+    }
+    for (let i = 0; i < lamps.length; i += 8) out.set([(lamps[i] - ox) * k, (lamps[i + 1] - oy) * k, (lamps[i + 2] - oz) * k, lamps[i + 3] * k, lamps[i + 4], lamps[i + 5], lamps[i + 6], 0], 44 + i)
+    return { flags, floats: out }
+  }
+  // round everything in the scene
+  sphere() {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+    for (const m of this.parts) {
+      const b = this.boxes.get(m)
+      if (b) for (let i = 0; i < 3; i++) ((lo[i] = Math.min(lo[i], b[i])), (hi[i] = Math.max(hi[i], b[i + 3])))
+    }
+    return { c: lo.map((l, i) => (l + hi[i]) / 2), r: Math.hypot(...hi.map((h, i) => h - lo[i])) / 2 }
   }
   // the camera in the window's coordinates
   camera(stage) {

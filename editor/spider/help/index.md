@@ -8,6 +8,12 @@ The chapters are above the text. ↑ ↓ (j k) a line, Space / PgDn / PgUp a pag
 
 **/render** (in the Enter box) makes a realistic picture of the view into Downloads: `/render my car 1920 256`. Add `--sun 30 70` (height and direction of the sun) or `--hdri FILE` for outdoor light, and `--worn 0.4` for scratches, dust and bare edges.
 
+**The light** is Spider-Paint's. **L** switches it off: black, only lamps and lines show. **Ctrl+L** or `/film` is the film look, with shadows, corner shading and bloom; `/shadow`, `/corners` and `/bloom` switch each of them alone. `/flat` shows plain colours without light. `/showroom` has light strips and a shining floor, for cars and metal. The same command again goes back.
+
+**/characters** opens the character panel: a person from lists or in words, turned by dragging, then **Place** puts it in the scene. The same command closes it.
+
+**/quit** closes the program. It asks first when something is not saved.
+
 [Open the keyboard map](#keys)
 
 ## Sections

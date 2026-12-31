@@ -64,7 +64,17 @@ npm run build:studio
 | P, I, `,` | Material panel, pipette, wall thickness |
 | U, L, E | Undo, light, edges |
 | Enter | Find an object, or type `/` for a command |
+| L | Light off: black, only lamps and lines show |
+| Ctrl+L, `/film` | The film look: tone mapping with shadows, corner shading and bloom |
+| `/shadow`, `/corners`, `/bloom` | Each of those three alone, on or off |
+| `/flat` | Plain colours, no light at all; again: back |
+| `/showroom` | Light strips and a shining floor, for cars and metal; again: back |
+| `/characters` | The character panel: a person from lists or in words, turned by dragging; Place puts it in the scene |
+| `/quit` | Close the program; it asks first when something is not saved |
 | ? | The help, with every key |
+
+The usual light is Spider-Paint's own, so a model looks the same in both programs. The look is saved with the scene.
+While the view moves on a Retina screen, corner shading and bloom are worked out at two thirds of the size; a still picture is drawn in full.
 
 ### Files
 
@@ -81,7 +91,7 @@ The library is the sibling `../3draft-models` checkout, `BLOO3D_MODELS`, or the 
 Closing the window asks first when something has changed since the last save.
 Settings and saved scenes live in `~/.bloo3d-ray`.
 
-Left out: the character panel, web page textures, shader materials, stories, sky scenes, VR and import of foreign formats.
+Left out: web page textures, shader materials, stories, sky scenes, VR and import of foreign formats.
 Materials of those kinds show their base colour and are kept when the scene is saved.
 Linux still opens the earlier, smaller editor (`editor/host.mjs`).
 

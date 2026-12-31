@@ -8,7 +8,7 @@ import { join } from 'node:path'
 const home = mkdtempSync(join(tmpdir(), 'bloo3d-editor-'))
 Object.assign(process.env, { BLOO3D_HOME: home, BLOO3D_DOWNLOADS: join(home, 'Downloads'), BLOO3D_MODELS: home })
 const { Painter, marks, page: draw, outline } = await import('../editor/paint.mjs')
-const { Renderer, compile, moved } = await import('../editor/scene.mjs')
+const { Renderer, compile, moved, LOOK } = await import('../editor/scene.mjs')
 const { near } = await import('../editor/near.mjs')
 const { Page, codeOf, handOver } = await import('../editor/page.mjs')
 const { Live } = await import('../editor/live.mjs')
@@ -20,7 +20,7 @@ const frame = () => {
   page.tick()
   painter.begin(1280, 720, 2)
   if (renderer.last) marks(painter, renderer.last.marks, renderer.last.camera, 0, -280, '#2fb8c0')
-  draw(painter, document, { scroll: page.scroll, focus: page.field(), caret: true })
+  draw(painter, document, { scroll: page.scroll, focus: page.field(), list: page.list, caret: true })
 }
 const wait = (ms = 60) => new Promise((r) => setTimeout(r, ms))
 const send = async (...events) => { for (const e of events) (page.input(Array.isArray(e[0]) ? e : [e]), await wait(20)) }
@@ -181,6 +181,37 @@ test('a drag sends only the object that moved, as if it were made anew', () => {
   for (let i = 1; i < bigger.spans.length; i += 9) drawn += bigger.spans[i]
   assert.equal(drawn, (400 + 144 + 900) * 6)
 })
+test('the looks: the usual light, light off, flat, showroom, and the film look with its three parts', async () => {
+  const flags = () => renderer.light().flags & ~LOOK.EDGES, line = async (l) => (await call('command', { line: l }), await wait(), flags())
+  const all = LOOK.SHADOW | LOOK.CORNERS | LOOK.BLOOM
+  await call('command', { line: '/new' })
+  await call('add_box', { name: 'lit', size: [1, 1, 1], at: [0, 0.5, 0], color: '#c05030' })
+  await wait()
+  assert.equal(flags(), 0)
+  assert.equal(await line('/light'), LOOK.DARK)
+  assert.equal(page.api.sky, '#000000')
+  assert.equal(await line('/flat'), LOOK.FLAT) // (and the light is on again)
+  assert.equal(await line('/showroom'), LOOK.SHOWROOM)
+  assert.equal(await line('/showroom'), 0)
+  assert.equal(await line('/film'), all)
+  assert.equal(await line('/bloom'), LOOK.SHADOW | LOOK.CORNERS)
+  assert.equal(await line('/film'), 0)
+  assert.equal(await line('/corners'), LOOK.CORNERS)
+  const { saved } = await call('save', { name: 'look' })
+  assert.equal(await line('/flat'), LOOK.FLAT)
+  await call('open', { path: saved })
+  await wait()
+  assert.equal(flags(), LOOK.CORNERS)
+  await line('/corners')
+})
+test('edges are smoothed as in Spider-Paint: by the material\'s soft', () => {
+  // two faces that meet at 30 degrees, their shared points written twice
+  const s = Math.sin(Math.PI / 6), c = Math.cos(Math.PI / 6), m = { positions: [[0, 0, 0], [0, 0, 1], [-1, 0, 1], [-1, 0, 0], [0, 0, 0], [0, 0, 1], [c, -s, 1], [c, -s, 0]], faces: [{ v: [0, 3, 2, 1], mat: 'm' }, { v: [4, 5, 6, 7], mat: 'm' }] }
+  const normals = (soft, round) => { const f = new Float32Array(compile(m, { center: [0, 0, 0], size: 2 }, { m: { color: '#ffffff', soft } }, 40, round).bytes.buffer); return new Set(Array.from({ length: f.length / 8 }, (_, i) => f[i * 8 + 3].toFixed(3))).size }
+  assert.equal(normals(undefined), 2)
+  assert.equal(normals(0), 2)
+  assert.equal(normals(0.5), 3)
+})
 test('the ray visits every face it could meet, and few others', () => {
   const m = sheet(40), seen = []
   near(m, [10.5, 50, 20.5], [0, -1, 0], (f, i) => seen.push(i))
@@ -299,6 +330,73 @@ test('a person in words stands in the scene, is dressed again, and leaves', asyn
   assert.match(JSON.stringify(await call('character_words', { topic: 'pose' })), /crossed/)
   await call('remove', { name: 'guard' })
   assert.equal(page.api.state.objects, had)
+})
+const click = async (el) => {
+  const r = painter.rects.get(el)
+  const [x, y] = [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]
+  assert.ok(painter.at(x, y) === el, `${el.id || el.localName} is under the pointer`)
+  await send([1, x, y, 0, 0], [2, x, y, 0, 1, 1], [3, x, y, 0, 1, 1])
+}
+test('/characters: a person from the lists or in words, turned, placed and taken back', async () => {
+  const $ = (id) => document.getElementById(id), panel = $('charPanel'), words = $('charWords'), had = page.api.state.objects
+  await call('command', { line: '/characters' })
+  for (let i = 0; i < 100 && !painter.rects.has($('charControls').querySelector('select')); i++) await wait(30)
+  assert.ok(!panel.hidden && page.stage()[2] < page.width)
+  const drawn = $('charView').querySelector('canvas').preview
+  assert.ok(drawn.triangles.length > 300)
+  // a list opens under its box; a choice changes the words
+  const hair = $('charControls').querySelector('[data-key=hair]')
+  const see = async (el) => { const r = painter.rects.get(el); if (r.y > 600) ((panel.scrollTop += r.y - 400), await wait()) }
+  await see(hair)
+  await click(hair)
+  assert.ok(page.list === hair)
+  const other = hair.options.find((o) => o.value === 'mohawk')
+  hair.scrollTop = hair.options.indexOf(other) * 24
+  await wait()
+  await click(other)
+  assert.ok(page.list === null)
+  assert.match(words.value, /mohawk/)
+  // Escape and a press elsewhere only close it
+  await click(hair)
+  await escape()
+  assert.ok(page.list === null && !panel.hidden)
+  // turned by dragging
+  panel.scrollTop = 0
+  await wait()
+  const before = drawn.triangles, r = painter.rects.get($('charView')), at = [Math.round(r.x + 100), Math.round(r.y + 80)]
+  await drag(at, [at[0] + 60, at[1]])
+  assert.ok(drawn.triangles !== before)
+  // typed words, a wrong one said
+  await click(words)
+  page.all = words
+  page.input([[7, ...Buffer.from('woman dress-red-600 pose-stand')]])
+  await wait()
+  assert.equal($('charNote').textContent, '')
+  page.input([[7, ...Buffer.from(' nonsense-word')]])
+  await wait()
+  assert.notEqual($('charNote').textContent, '')
+  page.all = words
+  page.input([[7, ...Buffer.from('woman dress-red-600 pose-stand')]])
+  await wait()
+  // placed: it floats, Enter keeps it, U takes it back; the same command closes the panel
+  await click($('charPlace'))
+  await send([5, 13, 40, 0, 0], [6, 13, 40, 0, 0])
+  await wait()
+  assert.ok(page.api.state.objects > had + 10)
+  const made = page.api.scene.objects.find((o) => o.figure)
+  assert.ok(/dress/.test(made.figure.class) && /red-600|dc2626/.test(made.figure.class), made.figure.class)
+  await call('command', { line: '/characters' })
+  assert.ok(panel.hidden && page.stage()[2] === page.width)
+  await press('u', 24) // (where it was put)
+  await press('u', 24) // (the person)
+  assert.equal(page.api.state.objects, had)
+  assert.equal(globalThis.__domErrors.length, 0, String(globalThis.__domErrors[0]?.stack))
+})
+test('/quit asks the window to close', async () => {
+  let left = 0
+  page.api.quit = () => void left++
+  await call('command', { line: '/quit' })
+  assert.equal(left, 1)
 })
 test('the left-out parts are not offered', async () => {
   const names = (await live.tools()).map((t) => t.name)

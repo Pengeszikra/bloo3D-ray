@@ -8,7 +8,8 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { Worker as Thread } from 'node:worker_threads'
 import { installDom, Element, Event, InputEvent, KeyboardEvent, MouseEvent, PointerEvent, WheelEvent } from './spider/bin/headless-dom.mjs'
-import { PALETTE_W } from './paint.mjs'
+import { PALETTE_W, side } from './paint.mjs'
+import { Preview } from './preview.mjs'
 
 export const home = process.env.BLOO3D_HOME || join(homedir(), '.bloo3d-ray')
 export const downloads = process.env.BLOO3D_DOWNLOADS || join(homedir(), 'Downloads')
@@ -113,7 +114,7 @@ export class Page {
     this.print = quiet
     Object.defineProperty(globalThis, 'localStorage', { value: store, configurable: true, writable: true })
     process.env.MODELS_DIR ||= process.env.BLOO3D_MODELS || [new URL('../../3draft-models', import.meta.url)].map((u) => fileURLToPath(u)).find(existsSync) || ''
-    globalThis.__bridge = { createGpu: async () => bridge, createGl: async () => bridge }
+    globalThis.__bridge = { createGpu: async () => bridge, createGl: async () => bridge, preview: (canvas) => (canvas.preview = new Preview()) }
     globalThis.__domErrors = []
     globalThis.__domLog = Boolean(process.env.BLOO3D_DEBUG)
     // the page's own dark look goes into its first :root rule, the one the small DOM reads its variables from
@@ -192,8 +193,7 @@ export class Page {
     return spawnSync('pbpaste', { encoding: 'utf8' }).stdout ?? ''
   }
   stage() {
-    const wide = document.body.classList.contains('pal') && !document.getElementById('palette').hidden
-    return [0, 0, Math.max(1, this.width - (wide ? PALETTE_W : 0)), this.height]
+    return [0, 0, Math.max(1, this.width - (side(document) ? PALETTE_W : 0)), this.height]
   }
   layout(el) {
     const r = this.painter.rects?.get(el)
@@ -255,6 +255,38 @@ export class Page {
     return this.give(document.getElementById('sceneFile'), path)
   }
 
+  // ---- a select's list and a colour, which a browser would open itself
+  set(el, value) {
+    if (el.value === value) return
+    el.value = value
+    for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, { bubbles: true }))
+  }
+  // The open list; it goes with its panel.
+  get list() {
+    const gone = (n) => Boolean(n) && (n.hidden || gone(n.parentNode))
+    if (gone(this.menu)) this.unlist()
+    return this.menu ?? null
+  }
+  unlist() {
+    this.scrolls.delete(this.menu)
+    this.menu = null
+  }
+  listOf(el) {
+    this.menu = el
+    el.scrollTop = Math.max(0, el.selectedIndex - 4) * 24 // (the chosen one in sight)
+  }
+  chooseColor(el) {
+    if (this.choosing) return
+    this.choosing = true
+    const from = [1, 3, 5].map((i) => parseInt(el.value.slice(i, i + 2), 16) * 257 || 0)
+    execFile('osascript', ['-e', 'activate', '-e', `choose color default color {${from}}`], (err, out) => {
+      this.choosing = false
+      const c = out?.match(/\d+/g)
+      if (c?.length === 3) this.set(el, `#${c.map((v) => Math.round(v / 257).toString(16).padStart(2, '0')).join('')}`)
+      else if (err && !/-128/.test(err.message)) this.api.toast('err', 'colour: no colour chooser here')
+    })
+  }
+
   // ---- mouse
   mods(m) {
     return { shiftKey: Boolean(m & 1), ctrlKey: Boolean(m & 2), altKey: Boolean(m & 4), metaKey: Boolean(m & 8) }
@@ -286,6 +318,21 @@ export class Page {
     const button = { 1: 0, 2: 1, 3: 2 }[sdl] ?? sdl - 1, bit = { 0: 1, 1: 4, 2: 2 }[button] ?? 1 << button
     this.mouse = { x, y, buttons: down ? this.mouse.buttons | bit : this.mouse.buttons & ~bit }
     const el = this.target(), init = { ...this.mods(m), button, detail: clicks }
+    if (down && button === 0) {
+      const list = this.list
+      if (list) {
+        this.unlist()
+        this.passed = true // (this press was the list's)
+        if (el.localName === 'option' && el.closest('select') === list) this.set(list, el.value)
+        return
+      }
+      if ((el.localName === 'select' || el.type === 'color') && !el.disabled) {
+        this.focus(null)
+        this.passed = true
+        return void (el.localName === 'select' ? this.listOf(el) : this.chooseColor(el))
+      }
+    }
+    if (!down && button === 0 && this.passed) return void (this.passed = false)
     if (down) {
       this.down ??= el
       this.painter.down = el
@@ -334,7 +381,7 @@ export class Page {
   // ---- keyboard
   field() {
     const el = document.activeElement
-    return el && !el.disabled && ((el.localName === 'input' && !/^(range|checkbox|file|button|radio)$/.test(el.type)) || el.localName === 'textarea') ? el : null
+    return el && !el.disabled && ((el.localName === 'input' && !/^(range|checkbox|file|button|radio|color)$/.test(el.type)) || el.localName === 'textarea') ? el : null
   }
   focus(el) {
     this.commit()
@@ -361,6 +408,12 @@ export class Page {
       key = text ?? (code.startsWith('Numpad') ? { NumpadDivide: '/', NumpadMultiply: '*', NumpadSubtract: '-', NumpadAdd: '+', NumpadDecimal: '.' }[code] ?? code.slice(6) : m & 1 ? c.toUpperCase() : c)
     }
     down ? this.keys.set(scan, key) : this.keys.delete(scan)
+    if (down && this.list) {
+      const el = this.menu, step = { ArrowDown: 1, ArrowUp: -1 }[key]
+      if (step) { const o = el.options[el.selectedIndex + step]; if (o) (this.set(el, o.value), (el.scrollTop = Math.max(0, el.selectedIndex - 4) * 24)) }
+      else if (/^(Escape|Enter|Tab)$/.test(key)) this.unlist()
+      return
+    }
     const el = document.activeElement?.isConnected === false ? document.body : document.activeElement ?? document.body
     const e = new KeyboardEvent(down ? 'keydown' : 'keyup', { bubbles: true, cancelable: true, isTrusted: true, key, code, repeat: Boolean(repeat), location: /Right$/.test(code) && !/^Arrow|^Bracket/.test(code) ? 2 : /Left$/.test(code) && !/^Arrow|^Bracket/.test(code) ? 1 : code.startsWith('Numpad') ? 3 : 0, ...this.mods(m) })
     el.dispatchEvent(e)
@@ -432,8 +485,8 @@ export class Page {
   cursor() {
     const el = this.over
     if (!el) return 0
-    if (/^(input|textarea)$/.test(el.localName) && !/^(range|checkbox)$/.test(el.type)) return 3
+    if (/^(input|textarea)$/.test(el.localName) && !/^(range|checkbox|color)$/.test(el.type)) return 3
     if (el.id === 'stage') return { grab: 1, move: 1, 'ns-resize': 1, crosshair: 2, cell: 2, copy: 2 }[el.style.cursor] ?? 0
-    return /^(button|label|li|a|input)$/.test(el.localName) || el.closest?.('button, li') ? 1 : 0
+    return /^(button|label|li|a|input|select|option)$/.test(el.localName) || el.closest?.('button, li') ? 1 : 0
   }
 }

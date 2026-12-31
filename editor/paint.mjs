@@ -330,12 +330,15 @@ function runs(el, look, rule, out = []) {
 const wide = (P, list) => list.reduce((t, [s, l]) => t + P.width(s, l.size), 0)
 const write = (P, list, x, y, max = Infinity) => { for (const [s, l] of list) { const left = max - x; if (left <= 0) break; x = P.text(s, x, y, { ...l, max: left }) } return x }
 
-export function page(P, doc, { scroll, focus, caret }) {
+// The panel in the column at the right, when one is open.
+export const side = (doc) => (has(doc.body, 'pal') ? ['palette', 'charPanel'].map((id) => doc.getElementById(id)).find(shown) ?? null : null)
+
+export function page(P, doc, { scroll, focus, caret, list }) {
   const $ = (id) => doc.getElementById(id), sky = doc.documentElement.style
   INK = sky.getPropertyValue?.('--hudInk') || '#f2ead3'
   BAR = sky.getPropertyValue?.('--hudBar') || 'rgba(11,11,10,0.62)'
   const body = doc.body, on = (c) => has(body, c)
-  const pal = on('pal') && shown($('palette')), W = pal ? P.w - PALETTE_W : P.w, H = P.h
+  const pal = side(doc), W = pal ? P.w - PALETTE_W : P.w, H = P.h
   const hud = $('gameHud'), q = (s) => hud.querySelector(s), editing = has(hud, 'editing')
   const stage = $('stage')
   P.hit(stage, 0, 0, W, H)
@@ -354,7 +357,7 @@ export function page(P, doc, { scroll, focus, caret }) {
     readouts(P, doc, W, H, editing, pal)
     if (on('hud')) keys(P, hud, q, W, H, editing, pal)
   }
-  if (pal) palette(P, doc, W, H, scroll, focus, caret)
+  if (pal) (pal.id === 'palette' ? palette : characters)(P, doc, W, H, scroll, focus, caret)
   thickness(P, doc, focus, caret)
   const ask = $('ggAsk')
   if (shown(ask) && ask.parentNode) {
@@ -376,6 +379,7 @@ export function page(P, doc, { scroll, focus, caret }) {
   const bool = $('boolq')
   if (shown(bool)) panel(P, bool, W / 2 - 230, H - 72 - 104, 460, { fill: '#121210', line: '#3a382d', r: 6, pad: 10, flex: true })
   finder(P, doc, W, H, focus, caret)
+  if (list && P.rects.has(list)) options(P, list, H, scroll)
   for (const id of ['helpPanel', 'keypanel']) if (shown($(id))) reader(P, $(id), scroll)
   const toast = $('cmdToast')
   if (toast) {
@@ -680,6 +684,102 @@ function palette(P, doc, X, H, scroll, focus, caret) {
   const bake = $('p-bake')
   P.text('Bake', X + PALETTE_W / 2, foot + 30, { size: 19, weight: 600, col: fade(TEAL, bake.disabled ? 0.35 : 1), align: 'center', spacing: 0.76 })
   P.hit(bake, L, foot + 10, w, 40)
+}
+
+// ---- the character panel
+const Said = (t) => t.charAt(0).toUpperCase() + t.slice(1)
+function push(P, el, x, y, w, h = 28) {
+  const red = has(el, 'red'), k = el.disabled ? 0.35 : 1
+  P.box(x, y, w, h, has(el, 'teal') ? { stroke: fade(TEAL, k), r: 8 } : { fill: fade(red ? TEAL : '#1d2023', k), r: 8 })
+  if (P.down === el && k === 1) P.box(x, y, w, h, { fill: '#ffffff26', r: 8 })
+  P.text(Said(el.textContent.trim()), x + w / 2, y + h / 2, { size: 12, weight: 600, col: fade(red ? '#04181a' : has(el, 'teal') ? TEAL : '#e8e8e8', k), align: 'center', max: w - 12 })
+  P.hit(el, x, y, w, h)
+}
+function select(P, el, x, y, w) {
+  P.box(x, y - 12, w, 24, { fill: '#1d2023', r: 6 })
+  P.text(el.options[el.selectedIndex]?.textContent ?? '', x + 9, y, { size: 12, col: '#e8e8e8', max: w - 30 })
+  P.line([[x + w - 17, y - 2], [x + w - 13, y + 2.5], [x + w - 9, y - 2]], 1.5, '#9aa0a6')
+  P.hit(el, x, y - 12, w, 24)
+}
+// An open select's list, over everything: under its box, or above it where there is more room.
+function options(P, el, H, scroll) {
+  const at = P.rects.get(el), all = el.options, row = 24, room = Math.max(at.y, H - at.y - at.height) - 12
+  const w = Math.max(at.width, 150), h = Math.min(all.length * row, 12 * row, room), x = Math.min(at.x, P.w - w - 8), below = H - at.y - at.height - 12 >= h
+  const top = below ? at.y + at.height + 4 : at.y - 4 - h
+  P.box(x - 1, top - 1, w + 2, h + 2, { fill: '#14160f', stroke: TEAL, r: 6 })
+  P.clip(x, top, w, h)
+  const y = top - scroll(el, all.length * row - h)
+  all.forEach((o, i) => {
+    const t = y + i * row
+    if (t + row <= top || t >= top + h) return
+    if (i === el.selectedIndex) P.box(x, t, w, row, { fill: '#2fb8c033' })
+    P.text(o.textContent, x + 10, t + row / 2, { size: 12, col: i === el.selectedIndex ? TEAL : '#e8e8e8', max: w - 20 })
+    P.hit(o, x, t, w, row)
+  })
+  P.clip()
+}
+function characters(P, doc, X, H, scroll, focus, caret) {
+  const $ = (id) => doc.getElementById(id), el = $('charPanel'), top = 58
+  P.box(X, 0, PALETTE_W, H, { fill: '#0e0f10' })
+  P.box(X, 0, 1, H, { fill: '#ffffff1a' })
+  P.hit(el, X, 0, PALETTE_W, H)
+  const L = X + 21, R = X + PALETTE_W - 20, w = R - L
+  P.text('Character', L, 34, { size: 19, weight: 600, col: '#f2f2f2', spacing: 0.38 })
+  P.text('✕', R - 16, 34, { size: 20, col: '#e8e8e8', align: 'center' })
+  P.hit($('charClose'), R - 32, 18, 32, 32)
+  P.clip(X, top, PALETTE_W, H - top)
+  let y = top + 4 - scroll(el)
+  const start = y
+  push(P, $('charPlace'), L, y, 108)
+  push(P, $('charPick'), L + 114, y, w - 114)
+  y += 34
+  push(P, $('charApply'), L, y, w)
+  y += 38
+  const note = $('charNote').textContent
+  if (note) { for (const l of wrap(P, note, 11, w)) (P.text(l, L, y + 6, { size: 11, col: '#c9cbbf', max: w }), (y += 15)); y += 6 }
+  // the figure
+  const view = $('charView'), h = Math.min(300, Math.max(180, H * 0.34)), made = view.querySelector('canvas')?.preview, s = Math.min(w, h)
+  P.box(L, y, w, h, { fill: '#1b1c17', r: 10 })
+  P.hit(view, L, y, w, h)
+  const seen = P.area, y0 = Math.max(top, y), y1 = Math.min(H, y + h)
+  if (made && y1 > y0) {
+    P.clip(L, y0, w, y1 - y0)
+    const on = (p) => [L + (w - s) / 2 + p[0] * s, y + (h - s) / 2 + p[1] * s]
+    for (const [a, b, c, col] of made.triangles) P.tri(on(a), on(b), on(c), col)
+    P.clip(...seen)
+  }
+  y += h + 10
+  push(P, $('charRandom'), L, y, w)
+  y += 38
+  const words = $('charWords'), lines = wrap(P, words.value + (focus === words && caret ? '▏' : ''), 12, w - 18), wh = Math.max(4, lines.length) * 17 + 12
+  P.box(L, y, w, wh, { fill: '#16181a', stroke: focus === words ? TEAL : '#2a2d31', r: 6 })
+  lines.forEach((l, i) => P.text(l, L + 9, y + 14.5 + i * 17, { size: 12, col: '#e8e8e8', max: w - 18 }))
+  P.hit(words, L, y, w, wh)
+  y += wh + 16
+  for (const group of $('charControls').children) {
+    P.text(Said(group.querySelector('b').textContent), L, y + 8, { size: 16, weight: 600, col: '#f2f2f2', spacing: 0.32 })
+    y += 30
+    group.querySelectorAll('.pair').forEach((pair) => {
+      P.text(Said(pair.previousElementSibling.textContent), L, y + 9, { size: 12, col: '#d5d7da', max: 104 })
+      const [x, end] = [L + 106, R], paint = pair.querySelector('input[type=color]'), to = paint ? end - 38 : end
+      for (const c of pair.children) {
+        if (c === paint) (P.box(end - 30, y - 3, 30, 24, { fill: c.value, stroke: '#2a2d31', r: 6 }), P.hit(c, end - 30, y - 3, 30, 24))
+        else if (c.localName === 'select') select(P, c, x, y + 9, to - x)
+        else if (c.type === 'range') slider(P, c, x, y + 9, to - x)
+        else if (c.type === 'checkbox') toggle(P, c, x, y + 9)
+      }
+      y += 30
+    })
+    y += 10
+  }
+  field(P, $('charName'), L, y + 10, w - 80, focus, caret, { align: 'left' })
+  push(P, $('charSave'), R - 70, y - 4, 70)
+  y += 36
+  select(P, $('charLib'), L, y + 10, w - 80)
+  push(P, $('charForget'), R - 70, y - 4, 70)
+  y += 44
+  scroll(el, y - start + 6 - (H - top))
+  P.clip()
 }
 
 // the little material popup (,): the pipette's chip, the wall, and the setter it opens
