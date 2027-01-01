@@ -110,7 +110,11 @@ fn colours(shots: Vec<Vec<Shot>>) -> Vec<Vec<V>> {
 fn picture(w: World,r: Rig,cam: Camera,raw: bool) -> Vec<Vec<V>> needs { std.tasks.Tasks } {
     let rows = row_of(cam)
     let shots = std.tasks.par_map_dynamic(rows.view_of(),1) { y => path_line(w,r,cam,y) }
+    cleaned(move shots,cam,raw)
+}
+fn cleaned(move shots: Vec<Vec<Shot>>,cam: Camera,raw: bool) -> Vec<Vec<V>> needs { std.tasks.Tasks } {
     if raw { return colours(shots) }
+    let rows = row_of(cam)
     shots = std.tasks.par_map_dynamic(rows.view_of(),8) { y => calm(shots,cam,y) }
     let pixel = largest(v(std.f64.abs(cam.right.x),std.f64.abs(cam.right.y),std.f64.abs(cam.right.z)))*0.72/cam.width.to_f64()
     for i in 0..5u64 {
@@ -118,4 +122,71 @@ fn picture(w: World,r: Rig,cam: Camera,raw: bool) -> Vec<Vec<V>> needs { std.tas
         shots = std.tasks.par_map_dynamic(rows.view_of(),8) { y => share_light(shots,cam,y,step,pixel) }
     }
     colours(shots)
+}
+
+// One pixel's `n` paths and `m` more of them as if they had been taken together.
+fn joined(a: Shot,n: f64,b: Shot,m: f64) -> Shot {
+    let all = n+m
+    let q = a
+    let raw_a = if a.far>0.0 { painted(a.light,a.paint) } else { a.light }
+    let raw_b = if b.far>0.0 { painted(b.light,b.paint) } else { b.light }
+    q.direct = mix(a.direct,b.direct,m/all)
+    q.paint = mix(a.paint,b.paint,m/all)
+    q.light = mix(raw_a,raw_b,m/all)
+    if a.far<=0.0 { q.n = b.n; q.at = b.at; q.far = b.far } else if b.far>0.0 {
+        q.n = unit(add(scale(a.n,n),scale(b.n,if dot(a.n,b.n)<0.0 { -m } else { m })))
+        q.at = mix(a.at,b.at,m/all)
+        q.far = mixed(a.far,b.far,m/all)
+    }
+    if q.far>0.0 {
+        let apart = luma(raw_a)-luma(raw_b)
+        let ka = greater(0.01,luma(a.paint))
+        let kb = greater(0.01,luma(b.paint))
+        let k = greater(0.01,luma(q.paint))
+        q.doubt = (a.doubt*ka*ka*n*(n-1.0)+b.doubt*kb*kb*m*(m-1.0)+apart*apart*n*m/all)/(all*(all-1.0)*k*k)
+        q.light = unpaint(q.light,q.paint)
+    }
+    q
+}
+
+// The picture as it gets better, for a window: first small ones, then more and more paths a pixel.
+// On the standard output: "step DONE ALL" lines, and "picture WIDTH HEIGHT DONE ALL" with the RGB bytes after it.
+fn show(rows: Vec<Vec<V>>,cam: Camera,done: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let size = "${cam.width} ${cam.height} $done"
+    let out = std.bytes.Bytes.new()
+    out.push_str("picture $size\n")
+    for row in develop(rows,cam) { out.push_bytes(row.view_of()[1..row.len()]) }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+fn live(w: World,r: Rig,cam: Camera,raw: bool) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    for by in [4u64,2] {
+        let small = cam
+        small.width = std.num.max(16u64,cam.width/by)
+        small.height = std.num.max(1u64,cam.height/by)
+        small.samples = 2
+        show(picture(w,r,small,raw),small,0)?
+    }
+    let part = cam
+    part.samples = 2
+    let rows = row_of(cam)
+    let shots: Vec<Vec<Shot>> = []
+    let done: u64 = 0
+    let next: u64 = 2
+    while done<cam.samples {
+        let more = std.tasks.par_map_dynamic(rows.view_of(),1) { y => path_pass(w,r,part,y,done/2) }
+        if done==0 { shots = move more } else {
+            let n = done.to_f64()
+            shots = std.tasks.par_map_dynamic(rows.view_of(),8) { y =>
+                let line: Vec<Shot> = []
+                for x in 0..cam.width { line.push(joined(shots[y][x],n,more[y][x],2.0)) }
+                line
+            }
+        }
+        done += 2
+        std.sys.Stdio.write_out("step $done\n")?
+        if done>=next || done>=cam.samples {
+            show(cleaned(shots.clone(),cam,raw),cam,done)?
+            next = done*2
+        }
+    }
 }

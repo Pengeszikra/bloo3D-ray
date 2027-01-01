@@ -53,7 +53,8 @@ test('a model reaches the window as triangles, the HUD as hits', async () => {
   assert.ok(painter.hits.some(([el]) => el.getAttribute('data-key') === 'q'))
   assert.equal(globalThis.__domErrors.length, 0, String(globalThis.__domErrors[0]?.stack))
 })
-test('the version is this program\'s own', () => {
+test('the version is this program\'s own', async () => {
+  for (let i = 0; i < 200 && !document.querySelector('.logoVer'); i++) await wait(20) // (read from a file, after the start)
   const [yy, mm, n] = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version.split('.').map(Number)
   const two = (v) => String(v).padStart(2, '0')
   assert.equal(document.querySelector('.logoVer').textContent, `${yy}.${two(mm)}.${two(Math.floor(n / 1000))}.${String(n % 1000).padStart(3, '0')}`)
@@ -254,10 +255,40 @@ test('/render hands over what is on screen, with the window\'s camera', async ()
   await assert.rejects(photograph({ page, renderer, hdri: '/nowhere.hdr' }), /no such file/)
   assert.ok((await live.tools()).some((t) => t.name === 'photo'))
 })
+test('/preview: the program\'s answers are cut out of its output, however it arrives', async () => {
+  const { answers } = await import('../editor/viewport.mjs')
+  const all = Buffer.concat([Buffer.from('picture 2 1 0\n'), Buffer.from([10, 2, 3, 4, 10, 6]), Buffer.from('step 2\npicture 1 1 2\n'), Buffer.from([7, 8, 9])])
+  for (const size of [1, 5, 100]) {
+    const held = {}, got = []
+    for (let i = 0; i < all.length; i += size) got.push(...[...answers(held, all.subarray(i, i + size))].map((a) => (a.rgb ? [a.width, a.height, a.step, ...a.rgb] : a.step)))
+    assert.deepEqual(got, [[2, 1, 0, 10, 2, 3, 4, 10, 6], 2, [1, 1, 2, 7, 8, 9]])
+  }
+})
+test('/preview draws the view, lets go when the view changes, and starts anew', async () => {
+  const { Viewport } = await import('../editor/viewport.mjs')
+  const face = { positions: [[-1, 0, 0], [1, 0, 0], [0, 1, 0]], faces: [{ v: [0, 1, 2], color: '#cc4422' }] }
+  const camera = { eye: [0, 0.5, 3], r: [1, 0, 0], u: [0, 1, 0], f: [0, 0, -1], k: 60 }, seen = { last: { camera }, parts: [face], palette: {} }
+  const view = new Viewport((e) => assert.fail(e.message)), stage = [0, 0, 64, 40]
+  const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) (view.tick(seen, stage), await wait(20)); assert.ok(ok()) }
+  assert.throws(() => view.start({ samples: 0 }), /paths/)
+  view.start({ samples: 4 })
+  await until(() => view.done >= 1)
+  const [w, h] = new Int32Array(new Uint8Array(view.news).buffer, 0, 2)
+  assert.deepEqual([w, h, view.news.length], [64, 40, 8 + 64 * 40 * 3])
+  const at = 8 + (20 * 64 + 32) * 3
+  assert.ok(view.news[at] > view.news[at + 2] * 1.5, 'the face is in the middle, red')
+  seen.last = { camera: { ...camera, eye: [0, 0.5, 4] } }
+  view.tick(seen, stage)
+  assert.deepEqual([view.shown, view.news, view.done], [false, null, 0])
+  await until(() => view.shown)
+  view.close()
+})
 test('the help opens with this program, and keys scroll it', async () => {
   await escape()
+  assert.equal(page.free, true) // (Esc is /preview's)
   await press('?', 56, 1)
   await wait(200)
+  assert.equal(page.free, false)
   const help = document.getElementById('helpPanel')
   assert.equal(document.querySelector('#helpDoc h1').textContent, 'bloo3D-ray')
   assert.ok(document.querySelector('#helpDoc .brand svg'))

@@ -84,6 +84,7 @@ While the view moves on a Retina screen, corner shading and bloom are worked out
 | `/save NAME` | Writes `NAME.3draft` into Downloads and into the `/load` list. A later save replaces that file. Files the editor did not write are never replaced |
 | `/download` | Writes another copy into Downloads |
 | `/load NAME`, `/l` | Saved scenes and the model library |
+| `/preview`, `/preview 128 --sun 30 70` | The path-traced picture in the view itself. It gets better while nothing moves and starts anew after a change; Esc or `/preview` takes it away. A `/render` from here keeps its light |
 | `/render NAME 1920 256` | A path-traced picture of the view into Downloads: name, width, paths a pixel, then `--sun 30 70`, `--hdri FILE`, `--light 0.5`, `--worn 0.5`, all optional |
 | `/area PLACE` | A real place: terrain, roads and buildings from OpenStreetMap and Copernicus DEM. Sends the place name to those services |
 

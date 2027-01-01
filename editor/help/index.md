@@ -6,6 +6,8 @@ The editor is [Spider-Paint](https://github.com/Pengeszikra/Spider-Paint): fly t
 
 The chapters are above the text. ↑ ↓ (j k) a line, Space / PgDn / PgUp a page, g / G the top and the end, ← → (Tab, h l) the chapters, Esc, q or ? back to the view.
 
+**/preview** (in the Enter box) shows the realistic picture in the view itself: rough at once, then better and better while nothing moves. Move or change something and it starts anew. Esc or `/preview` again goes back. It takes the paths a pixel and the light as `/render` does: `/preview 128 --sun 30 70`.
+
 **/render** (in the Enter box) makes a realistic picture of the view into Downloads: `/render my car 1920 256`. Add `--sun 30 70` (height and direction of the sun) or `--hdri FILE` for outdoor light, and `--worn 0.4` for scratches, dust and bare edges.
 
 **The light** is Spider-Paint's. **L** switches it off: black, only lamps and lines show. **Ctrl+L** or `/film` is the film look, with shadows, corner shading and bloom; `/shadow`, `/corners` and `/bloom` switch each of them alone. `/flat` shows plain colours without light. `/showroom` has light strips and a shining floor, for cars and metal. The same command again goes back.

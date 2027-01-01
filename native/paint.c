@@ -15,10 +15,11 @@ typedef struct {
 } Frame;
 typedef struct { int32_t first,count,clear; float lo[3],hi[3]; } Span;
 // The head stays 136 bytes long: 3draft-nexus passes the frames on and counts with it.
-enum { HEAD=offsetof(Frame,key),LIGHT=-1 };
+// A patch at SHOWN is a finished picture for the view: width, height, rows of RGB from the top (/preview).
+enum { HEAD=offsetof(Frame,key),LIGHT=-1,SHOWN=-2 };
 _Static_assert(HEAD==136&&sizeof(Frame)-HEAD==688,"a frame, as editor/native.mjs writes it");
 // Three looks: Spider-Paint's light (the usual one; DARK: its light off), UNLIT (/flat: plain colours) and SHOWROOM (light strips, a shining floor).
-enum { UNLIT=1,EDGES=2,QUIT=4,CAPTURE=8,IDLE=32,ASK=64,SHADOW=128,CORNERS=256,BLOOM=512,DARK=1024,SHOWROOM=2048 };
+enum { UNLIT=1,EDGES=2,QUIT=4,CAPTURE=8,IDLE=32,ASK=64,SHADOW=128,CORNERS=256,BLOOM=512,DARK=1024,SHOWROOM=2048,RENDERED=4096 };
 enum { CAST=2048 };
 enum { ATLAS=2048,CELL=64 };
 
@@ -352,10 +353,12 @@ int32_t br_paint(void){
     SDL_SetWindowTitle(window,"Bloo3D-Ray");
     GLuint ui=program(paint_vs,paint_fs),line=program(edge_vs,edge_fs),
         copy=program("#version 330 core\nvoid main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0,1);}",
-            "#version 330 core\nuniform sampler2D kept;out vec4 pixel;void main(){pixel=texelFetch(kept,ivec2(gl_FragCoord.xy),0);}"),layouts[2],bufs[2],atlas;
+            "#version 330 core\nuniform sampler2D kept;out vec4 pixel;void main(){pixel=texelFetch(kept,ivec2(gl_FragCoord.xy),0);}"),
+        show=program("#version 330 core\nout vec2 uv;void main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0,1);uv=vec2(gl_Position.x+1.,1.-gl_Position.y)*.5;}",
+            "#version 330 core\nin vec2 uv;uniform sampler2D shown;out vec4 pixel;void main(){pixel=vec4(texture(shown,uv).rgb,1);}"),shown_map,layouts[2],bufs[2],atlas;
     GLuint spider=program(spider_vert,spider_frag),caster=program(cast_vert,cast_frag),corners=program(floor_vs,corners_frag),
         bloom=program(floor_vs,bloom_frag),last_pass=program(floor_vs,finish_frag),cast_fbo,cast_map;
-    if(!ui||!line||!copy||!spider||!caster||!corners||!bloom||!last_pass||!cast_target(&cast_fbo,&cast_map)){br_close();return 1;}
+    if(!ui||!line||!copy||!show||!spider||!caster||!corners||!bloom||!last_pass||!cast_target(&cast_fbo,&cast_map)){br_close();return 1;}
     glGenVertexArrays(2,layouts);glGenBuffers(2,bufs);
     glBindVertexArray(layouts[0]);glBindBuffer(GL_ARRAY_BUFFER,bufs[0]);
     glEnableVertexAttribArray(0);glVertexAttribPointer(0,2,GL_FLOAT,0,20,0);
@@ -368,6 +371,11 @@ int32_t br_paint(void){
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glBindTexture(GL_TEXTURE_2D,shadow_map.texture);glGenerateMipmap(GL_TEXTURE_2D); // (whole from the start: only the showroom draws into it)
+    glGenTextures(1,&shown_map);glBindTexture(GL_TEXTURE_2D,shown_map);
+    const GLenum soft[][2]={{GL_TEXTURE_MIN_FILTER,GL_LINEAR},{GL_TEXTURE_MAG_FILTER,GL_LINEAR},{GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE},{GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE}};
+    for(int i=0;i<4;i++)glTexParameteri(GL_TEXTURE_2D,soft[i][0],soft[i][1]);
+    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGB8,1,1,0,GL_RGB,GL_UNSIGNED_BYTE,"\0\0\0");
     glEnable(GL_MULTISAMPLE);
     SDL_StartTextInput();
     SDL_Cursor *cursors[]={SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW),SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND),
@@ -427,12 +435,24 @@ int32_t br_paint(void){
             free(scene.points);
             if(!(scene.points=calloc(1,(size_t)room+1)))break;
         }
-        int bad=0;
+        int bad=0,meshes=0; // (the patches that change the scene)
         for(int i=0;i<f.patches&&!bad;i++){
             int32_t at[2];
             void *data=NULL;
             if(fread(at,8,1,stdin)!=1){bad=1;break;}
             if(at[0]==LIGHT){bad=at[1]!=(int)sizeof f-HEAD||fread(f.key,at[1],1,stdin)!=1;continue;}
+            if(at[0]==SHOWN){
+                int32_t size[2];
+                bad=at[1]<8||fread(size,8,1,stdin)!=1||size[0]<1||size[1]<1||size[0]>8192||size[1]>8192||at[1]!=8+size[0]*size[1]*3||
+                    !(data=malloc(at[1]-8))||fread(data,at[1]-8,1,stdin)!=1;
+                if(!bad){
+                    glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,shown_map);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+                    glTexImage2D(GL_TEXTURE_2D,0,GL_RGB8,size[0],size[1],0,GL_RGB,GL_UNSIGNED_BYTE,data);
+                }
+                free(data);continue;
+            }
+            meshes++;
             bad=at[0]<0||at[1]<=0||at[0]%32||at[1]%96||at[0]>room-at[1]||!(data=malloc(at[1]))||fread(data,at[1],1,stdin)!=1;
             if(!bad){glBufferSubData(GL_ARRAY_BUFFER,at[0],at[1],data);memcpy(scene.points+at[0],data,at[1]);}
             free(data);
@@ -448,7 +468,7 @@ int32_t br_paint(void){
             for(int i=0;i<n;i++)if(scene.all[i].first<0||scene.all[i].count<=0||scene.all[i].count%3||scene.all[i].first>room/32-scene.all[i].count)bad=1;
             if(bad)break;
         }
-        if(f.mesh>=0||f.patches||f.spans>=0){changed=cast_old=floor_old=1;scene.sorted=0;}
+        if(f.mesh>=0||meshes||f.spans>=0){changed=cast_old=floor_old=1;scene.sorted=0;}
         if(f.edges>=0){if(f.edges&&!upload(bufs[1],f.edges))break;edge_count=f.edges/12;changed=1;}
         if(f.glyphs&&fread(orders,f.glyphs,1,stdin)!=1)break;
         glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,atlas);
@@ -527,6 +547,14 @@ int32_t br_paint(void){
         }
         glViewport(0,0,dw,dh);
         if(f.flags&CAPTURE){capture();captured=1;}
+        if(f.flags&RENDERED){
+            glViewport(f.stage[0]*k,dh-(f.stage[1]+f.stage[3])*k,f.stage[2]*k,f.stage[3]*k);
+            glBindVertexArray(vao);glUseProgram(show);
+            glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,shown_map);
+            glUniform1i(glGetUniformLocation(show,"shown"),7);
+            glDrawArrays(GL_TRIANGLES,0,3);
+            glViewport(0,0,dw,dh);
+        }
         if(f.hud){
             glBindVertexArray(layouts[0]);glUseProgram(ui);
             glUniform2f(glGetUniformLocation(ui,"size"),w,h);

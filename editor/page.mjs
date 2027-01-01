@@ -379,6 +379,10 @@ export class Page {
   }
 
   // ---- keyboard
+  // Nothing open that Esc would close first.
+  get free() {
+    return !this.field() && !this.list && !side(document) && ['helpPanel', 'keypanel', 'findBox', 'textBox', 'loader'].every((id) => document.getElementById(id)?.hidden !== false)
+  }
   field() {
     const el = document.activeElement
     return el && !el.disabled && ((el.localName === 'input' && !/^(range|checkbox|file|button|radio|color)$/.test(el.type)) || el.localName === 'textarea') ? el : null

@@ -352,7 +352,7 @@ export function page(P, doc, { scroll, focus, caret, list }) {
     P.alpha = 1
     P.hit(el, W - 58, 8, 50, 40)
   } else {
-    spider(P, $('startSpider'), W, H)
+    if (!shown($('loader'))) spider(P, $('startSpider'), W, H)
     overlay(P, doc)
     readouts(P, doc, W, H, editing, pal)
     if (on('hud')) keys(P, hud, q, W, H, editing, pal)
@@ -391,11 +391,34 @@ export function page(P, doc, { scroll, focus, caret, list }) {
   const load = $('loader')
   if (shown(load)) {
     const a = load.querySelector('span')?.textContent.toUpperCase() ?? '', b = load.querySelector('em')?.textContent ?? ''
-    const w = Math.max(P.width(a, 12, 1.9), P.width(b, 11)) + 32, y = H / 2 - 30
-    P.box(W / 2 - w / 2, y, w, 48, { fill: '#0a0b09cc', r: 12 })
+    const w = Math.max(P.width(a, 12, 1.9), P.width(b, 11), 96) + 40, y = H / 2 + 4
+    P.box(W / 2 - w / 2, H / 2 - 62, w, 120, { fill: '#0a0b09cc', r: 14 })
+    wheel(P, W / 2, H / 2 - 26, 20, has(load, 'busy') ? null : Number($('loaderWeb')?.style.getPropertyValue('--p')) || 0)
     P.text(a, W / 2, y + 16, { size: 12, weight: 600, col: '#efe6cf', align: 'center', spacing: 1.9 })
     P.text(b, W / 2, y + 35, { size: 11, col: '#b4b7a9', align: 'center' })
   }
+}
+// The one sign that something is being made: a thin ring. `done` is 0..1, or null when it is not known.
+export function wheel(P, x, y, r, done, now = performance.now()) {
+  const arc = (from, to) => Array.from({ length: 49 }, (_, i) => { const a = (from + ((to - from) * i) / 48 - 0.25) * 2 * Math.PI; return [x + Math.cos(a) * r, y + Math.sin(a) * r] })
+  const sw = r > 12 ? 2.5 : 2, turn = (now / 1100) % 1, end = (p, c) => P.disc(...p, sw / 2, c)
+  P.line(arc(0, 1), sw, '#3b3c35')
+  const line = done === null ? arc(turn, turn + 0.24) : arc(0, Math.max(0.002, Math.min(1, done)))
+  P.line(line, sw, TEAL)
+  end(line[0], TEAL)
+  end(line.at(-1), TEAL)
+}
+// The realistic picture on its way: a ring in the middle until there is something to see, then a small one at the top.
+export function progress(P, W, shown, done) {
+  if (!shown) {
+    P.disc(W / 2, P.h / 2, 38, '#0a0b09b8')
+    return wheel(P, W / 2, P.h / 2, 20, null)
+  }
+  const full = done !== null && done >= 1, say = done === null ? 'rendering to Downloads' : full ? 'rendered · Esc' : `rendering ${Math.floor(done * 100)}%`
+  const w = P.width(say, 11) + (full ? 24 : 46), x = (W - w) / 2
+  P.box(x, 12, w, 26, { fill: '#0a0b09b8', r: 13 })
+  if (!full) wheel(P, x + 16, 25, 6, done)
+  P.text(say, x + (full ? 12 : 30), 25, { size: 11, col: '#efe6cf' })
 }
 function overlay(P, doc) {
   const $ = (id) => doc.getElementById(id)

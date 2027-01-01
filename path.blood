@@ -454,12 +454,14 @@ fn follow(w: World,r: Rig,start: V,aim: V,turn: f64,mut note: Note,mut s: u64) -
 }
 
 // The mean of cam.samples paths for each pixel of a row, and what they saw first.
-fn path_line(w: World,r: Rig,cam: Camera,y: u64) -> Vec<Shot> {
+// Another `pass` takes other paths.
+fn path_line(w: World,r: Rig,cam: Camera,y: u64) -> Vec<Shot> { path_pass(w,r,cam,y,0) }
+fn path_pass(w: World,r: Rig,cam: Camera,y: u64,pass: u64) -> Vec<Shot> {
     let line: Vec<Shot> = []
     let step = 0.72/cam.width.to_f64()
     let part = 1.0/cam.samples.to_f64()
     for x in 0..cam.width {
-        let s = scramble(y*cam.width+x+1)
+        let s = scramble((pass*cam.height+y)*cam.width+x+1)
         let q = Shot { direct:gray(0.0),light:gray(0.0),paint:gray(0.0),n:gray(0.0),at:gray(0.0),far:0.0,doubt:0.0 }
         let square: f64 = 0.0
         let hits: f64 = 0.0

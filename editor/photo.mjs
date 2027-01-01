@@ -10,7 +10,7 @@ import { cut } from './scene.mjs'
 import { handOver } from './page.mjs'
 
 const HEX = /^#[0-9a-f]{6}$/i
-const PROGRAM = fileURLToPath(new URL('../bloo3d-ray', import.meta.url))
+export const PROGRAM = fileURLToPath(new URL('../bloo3d-ray', import.meta.url))
 const cap = (x, most) => Math.min(most, Math.max(0, Number.isFinite(x) ? x : 0))
 
 // A version 3 scene of the parts on screen.
@@ -36,9 +36,9 @@ export function drawn({ parts, palette }) {
   }).filter((o) => o.mesh.faces.length)
   return { format: '3draft-scene', version: 3, palette: [...paints.values()], objects }
 }
-// The window's camera for a 16:9 picture that holds all the window shows: eye, a point ahead, degrees across.
-export function lens({ eye, f, k }, width, height) {
-  const half = Math.max(width / 2, ((height / 2) * 16) / 9) / k
+// The window's camera for a picture (16:9, or of another shape) that holds all the window shows: eye, a point ahead, degrees across.
+export function lens({ eye, f, k }, width, height, shape = 16 / 9) {
+  const half = Math.max(width / 2, (height / 2) * shape) / k
   return [...eye, ...eye.map((x, i) => x + f[i]), Math.min(170, Math.max(1, (Math.atan(half) * 360) / Math.PI))]
 }
 
@@ -48,9 +48,9 @@ const number = (x, name, least, most) => {
   if (!(x >= least && x <= most)) throw Error(`${name} is ${least} to ${most}`)
   return String(x)
 }
-export async function photograph({ page, renderer, name, width = 1280, samples = 64, light = 1, sun, hdri, turn = 0, worn = 0, raw = false }) {
-  if (busy) throw Error('a picture is still being made')
-  const sizes = [number(Math.round(width), 'width', 16, 8192), number(Math.round(samples), 'paths', 1, 65536)]
+// What the program is told about the light, checked.
+export function checked({ samples = 64, light = 1, sun, hdri, turn = 0, worn = 0, raw = false }) {
+  number(samples, 'paths', 1, 65536)
   number(light, 'light', 0, 100)
   if (sun && hdri) throw Error('the sun or an hdri picture, not both')
   const sky = []
@@ -62,6 +62,12 @@ export async function photograph({ page, renderer, name, width = 1280, samples =
   }
   if (worn) sky.push('--worn', number(worn, 'worn', 0, 1))
   if (raw) sky.push('--raw')
+  return ['--light', String(light), ...sky]
+}
+export const working = () => Boolean(busy)
+export async function photograph({ page, renderer, name, width = 1280, samples = 64, ...rest }) {
+  if (busy) throw Error('a picture is still being made')
+  const sizes = [number(Math.round(width), 'width', 16, 8192), number(Math.round(samples), 'paths', 1, 65536)], lit = checked(rest)
   const scene = drawn(renderer)
   if (!scene.objects.length || !renderer.last) throw Error('nothing to render yet')
   const from = lens(renderer.last.camera, page.width, page.height).map(String)
@@ -72,7 +78,7 @@ export async function photograph({ page, renderer, name, width = 1280, samples =
     await writeFile(input, JSON.stringify(scene), { mode: 0o600 })
     const started = Date.now()
     await new Promise((done, fail) => {
-      busy = spawn(PROGRAM, ['--path', input, output, ...sizes, '--light', String(light), ...sky, '--from', ...from], { stdio: ['ignore', 'ignore', 'pipe'] })
+      busy = spawn(PROGRAM, ['--path', input, output, ...sizes, ...lit, '--from', ...from], { stdio: ['ignore', 'ignore', 'pipe'] })
       let said = ''
       busy.stderr.on('data', (d) => (said += d))
       busy.on('error', fail)

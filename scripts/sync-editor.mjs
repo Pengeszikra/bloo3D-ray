@@ -109,6 +109,7 @@ app = `import { follow, facing } from '../frame.mjs';\nconst { createGpu, create
         { names: ['film'], hint: 'the film look: tone mapping, shadows, corner shading and bloom together (Ctrl+L)', run: () => toggleFilm() },
       );
       FIND_CMDS.push({ names: ['quit', 'exit'], hint: 'close the program; it asks first when something is not saved', run: () => globalThis.__native.quit?.() });
+      FIND_CMDS.push({ names: ['preview'], hint: 'the realistic picture here in the view, better and better while nothing moves; again or Esc: back. /preview 128 --sun 30 70 (paths a pixel, then the light as for /render)', free: true, bare: 'render in the view (64 paths a pixel)', run: (a) => globalThis.__native.preview?.(a) });
       FIND_CMDS.push({ names: ['render', 'photo'], hint: 'a realistic picture from here into Downloads: /render my car 1920 256 (name, width, paths a pixel), then --sun 30 70 (height, direction), --hdri FILE, --light 0.5, --worn 0.5 (scratches, dust, bare edges); all optional', free: true, bare: 'render this view (1280 wide, 64 paths a pixel)', run: (a) => globalThis.__native.photo?.(a) });
     }
     globalThis.__native = {
