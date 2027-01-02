@@ -8,6 +8,18 @@ All modes work offline. The optional native Studio opens an SDL2/OpenGL window. 
 
 ![Spider flying car in the virtual studio](https://raw.githubusercontent.com/Pengeszikra/bloo3D-ray/main/preview.jpg)
 
+## Homebrew
+
+The complete native Studio with the editor, ready to run on a Mac with Apple silicon (macOS 15 or newer), without a compiler:
+
+```sh
+brew install pengeszikra/tap/bloo3d-ray
+bloo3d-ray --edit scene.3draft
+```
+
+[Afenestra](https://github.com/Pengeszikra/afenestra) opens scenes in this editor when both are installed.
+Where this page says `./bloo3d-ray`, type `bloo3d-ray`.
+
 ## Node.js 18+ · npm
 
 The package includes the Blood engine compiled to WebAssembly. It needs no
@@ -109,7 +121,7 @@ node editor/web.mjs ../3draft-models/spider-fly-car.3draft car-editor.html
 Open the new HTML file directly. Its initial model and controls work offline.
 The browser catalog uses GitHub. `/last` depends on available local storage.
 The ordinary `--view` export remains a presentation viewer. These editor
-tools are part of the checkout and are excluded from the published npm CLI.
+tools are part of the checkout and the Homebrew package, and are excluded from the published npm CLI.
 
 ### Local MCP
 
@@ -310,16 +322,19 @@ release is `26.12.27001` (displayed as `26.12.27.001`), then `26.12.27002`.
 The daily counter resets to 001 at local midnight and stops at 999.
 
 ```sh
-npm run release -- --dry-run  # print the next version without writing anything
-npm run release              # test, bump, publish to npm, commit and push main
+npm run release -- --dry-run   # test, build the Homebrew package into dist/ and show it, publish nothing
+npm run release                # test, package, npm, commit, tag, push, GitHub release, Homebrew formula
+npm run release -- --homebrew  # finish or repair what comes after npm; a VERSION after it names an older one
 ```
+
+The Homebrew half is in [homebrew-tap](https://github.com/Pengeszikra/homebrew-tap#releases), which is expected beside
+this folder and is cloned there when it is missing. It needs Blood 0.0.25, SDL2 and a logged in `gh`.
 
 Start from a clean, current main with npm publish and Git push access.
 If the fast-forward pull brings changes, review them and rerun. The release
-updates package.json and package.blood together. A date bump alone needs
-no compiler. Direct npm publish is guarded. If publishing fails, local
-version files are restored. If Git fails after publication, finish the
-commit or push without running release again.
+updates package.json and package.blood together. Direct npm publish is guarded.
+If publishing fails, local version files are restored. If anything fails after
+npm has the version, `npm run release -- --homebrew` does the rest.
 
 ## npm maintenance
 

@@ -1,3 +1,5 @@
+import {existsSync, readFileSync} from 'node:fs';
+
 export const displayVersion = (version) => {
   const [yy, mm, packed] = version.split('.').map(Number);
   const pad = (n, width) => String(n).padStart(width, '0');
@@ -19,3 +21,24 @@ export const nextVersion = (current, date = new Date()) => {
   }
   return candidate;
 };
+
+// Every file that holds the version, and the line it is on.
+const fields = {
+  'package.json': /^  "version": "([^"]+)"/m,
+  'package.blood': /^    version: "([^"]+)"/m,
+};
+
+export function plan(current, next) {
+  return Object.entries(fields).map(([path, pattern]) => {
+    const before = readFileSync(path, 'utf8');
+    const match = pattern.exec(before);
+    if (!match || match[1] !== current) throw Error(path + ': expected version ' + current);
+    return {path, before, after: before.replace(pattern, line => line.replace(current, next))};
+  }).concat(['package-lock.json'].filter(path => existsSync(path)).map(path => {
+    const before = readFileSync(path, 'utf8');
+    const lock = JSON.parse(before);
+    lock.version = next;
+    if (lock.packages?.['']) lock.packages[''].version = next;
+    return {path, before, after: JSON.stringify(lock, null, 2) + '\n'};
+  }));
+}

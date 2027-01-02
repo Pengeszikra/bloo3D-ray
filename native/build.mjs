@@ -82,7 +82,7 @@ try {
   const cli=read('main.blood');
   const hook='let args = std.os.args()';
   if(!cli.includes(hook))throw Error('Missing CLI entry point');
-  write('main.blood',cli.replace(hook,hook+'\n'+read('native/dispatch.blood.in')));
+  write('main.blood',cli.replace(hook,hook+'\n'+read('native/dispatch.blood.in').replace('@VERSION@',JSON.parse(read('package.json')).version)));
   write('desktop.blood',read('native/desktop.blood.in'));
   write('window.c',shaders()+read('native/window.c')+'\n'+read('native/canvas.c')+'\n'+read('native/paint.c'));
   const blood=(...args)=>execFileSync('blood',args,{cwd,stdio:'inherit'});

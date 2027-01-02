@@ -2,8 +2,25 @@
 // the web page. SDL remains on the main thread of this graphics process.
 #include <unistd.h>
 #include <stdlib.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+// The folder of this program with a slash at the end, even when a link elsewhere (Homebrew's bin) started it.
+static char *program_dir(void){
+#ifdef __APPLE__
+    char path[4096];
+    uint32_t room=sizeof path;
+    char *real=_NSGetExecutablePath(path,&room)?NULL:realpath(path,NULL);
+    if(real){strrchr(real,'/')[1]=0;return real;}
+#endif
+    char *base=SDL_GetBasePath();
+    char *dir=base?strdup(base):NULL;
+    SDL_free(base);
+    return dir;
+}
+
 int32_t br_edit(const uint8_t *p,size_t n){
-    char *dir=SDL_GetBasePath();
+    char *dir=program_dir();
     if(!dir||n>=4096)return 1;
     char script[8192],path[4096];
     // The Spider-Paint editor draws its text with CoreText; other systems keep the first editor.
@@ -12,7 +29,7 @@ int32_t br_edit(const uint8_t *p,size_t n){
 #else
     snprintf(script,sizeof script,"%seditor/host.mjs",dir);
 #endif
-    SDL_free(dir);
+    free(dir);
     if(n)memcpy(path,p,n);
     path[n]=0;
     execlp("node","node",script,path,(char*)NULL);

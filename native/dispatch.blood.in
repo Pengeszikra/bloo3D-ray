@@ -1,3 +1,18 @@
+        if args.len()==1 && (args[0]=="--version" || args[0]=="-v") {
+            std.sys.Stdio.write_out("@VERSION@\n")?
+            return 0
+        }
+        if args.len()==1 && (args[0]=="--help" || args[0]=="-h") {
+            std.sys.Stdio.write_out("Bloo3D-Ray
+  bloo3d-ray --edit [scene.3draft]                  the editor
+  bloo3d-ray --edit --mcp                           an MCP server (stdio) on the open editor
+  bloo3d-ray --studio input.3draft [frame.png]      the viewer
+  bloo3d-ray --view input.3draft output.html        a page to turn the model in
+  bloo3d-ray input.3draft output.png [width] [samples] [yaw] [pitch]
+  bloo3d-ray --path input.3draft output.png [width] [samples] [yaw] [pitch] [--light N] [--sun HEIGHT DIRECTION] [--worn 0..1] [--raw]
+  bloo3d-ray --build recipe.kit output.3draft       a model from text\n")?
+            return 0
+        }
         if args.len()==1 && args[0]=="--canvas" {
             provide { Desktop } { return Desktop.canvas().to_u8() }
         }
